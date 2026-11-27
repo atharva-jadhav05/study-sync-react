@@ -1,188 +1,531 @@
 /* ========================================= */
-/* CHAT WIDGET (Toggle & Window)        */
+/* CHAT WIDGET (Toggle & Window)              */
+/* Structural layout borrowed from a compact  */
+/* anchored-dropdown reference mock, recolored*/
+/* to this app's existing dark system:        */
+/* #0a0b0d/#0d0e11/#111214 surfaces, #3b82f6  */
+/* accent, #dc2626 destructive red.           */
+/*                                             */
+/* NOTE: icon <svg> sizing below uses          */
+/* `!important` + explicit min-width/height on */
+/* purpose — this codebase has repeatedly hit  */
+/* cases where an unscoped global button/svg   */
+/* rule silently shrinks icon buttons to       */
+/* nothing (see Whiteboard/YouTubePlayer), so  */
+/* every icon button here defends itself.      */
 /* ========================================= */
 
-/* 1. Container - Now in Bottom Bar */
+/* 1. Container */
 .chat-widget {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  /* Align to right side */
   gap: 10px;
   position: relative;
 }
 
-/* 2. The Round Toggle Button */
+/* 2. The Round Toggle Button — matches the same flat, neutral style as
+   the other bottom-bar buttons (mic/camera/YouTube/Whiteboard); blue only
+   applies via .active while the panel is actually open, not permanently. */
 .chat-toggle-btn {
-  width: 60px;
-  height: 60px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  background-color: #5865F2;
-  /* Discord Blurple */
-  color: white;
-  border: 2px solid rgba(255, 255, 255, 0.2);
-  font-size: 24px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #aaa;
+  border: 1px solid rgba(255, 255, 255, 0.1);
   cursor: pointer;
-  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.5);
-  transition: transform 0.2s, background 0.2s;
+  transition: all 0.15s ease;
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.05);
 }
 
 .chat-toggle-btn:hover {
-  transform: scale(1.1);
-  background-color: #4752c4;
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: white;
 }
 
-/* 3. The Chat Window (Hidden/Shown logic) */
+.chat-toggle-btn.active {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: white;
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.4);
+}
+.chat-toggle-btn.active:hover { background: #2f6fe0; }
+
+.chat-toggle-btn svg {
+  width: 15px !important;
+  height: 15px !important;
+  min-width: 15px;
+  min-height: 15px;
+  stroke: currentColor !important;
+  fill: none !important;
+  flex-shrink: 0;
+  display: block;
+}
+
+/* 3. The Chat Window — compact dropdown anchored directly above the
+   toggle button (not a tall floating card), matching a normal in-call
+   chat panel rather than a mobile messaging app. */
 .chat-window {
-  width: 320px;
-  height: 450px;
-  background: #2b2d31;
+  width: 300px;
+  max-height: 440px;
+  background: #111214;
   border-radius: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid #444;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-sizing: border-box;
 
-  /* Transition Logic */
   opacity: 0;
-  transform: translateY(20px) scale(0.95);
+  transform: translateY(10px) scale(0.97);
   pointer-events: none;
-  /* Click-through when hidden */
-  transition: opacity 0.2s ease, transform 0.2s ease;
+  transition: opacity 0.15s ease, transform 0.15s ease;
 
-  /* Position absolute relative to the .chat-widget container */
+  /* Sits flush above the toggle button regardless of the button's own
+     size — no magic offset to keep in sync if the button ever resizes. */
   position: absolute;
-  bottom: 75px;
-  /* Sits right above the button */
+  bottom: calc(100% + 10px);
   right: 0;
+  z-index: 100;
+
+  align-self: flex-start;
+  justify-self: flex-start;
+  flex-shrink: 0;
 }
 
-/* Class added by React when isOpen is true */
 .chat-window.open {
   opacity: 1;
   transform: translateY(0) scale(1);
   pointer-events: auto;
-  /* Re-enable clicks */
 }
 
 /* 4. Chat Header */
 .chat-header {
-  padding: 12px 15px;
-  background: #1e1f22;
-  border-bottom: 1px solid #111;
+  padding: 11px 10px 11px 14px;
+  background: #0a0b0d;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-weight: bold;
-  color: #f2f3f5;
+  flex-shrink: 0;
+}
+
+.chat-header-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #8a8d93;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
 }
 
 .close-mini-btn {
-  background: none;
-  border: none;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   color: #aaa;
-  font-size: 24px;
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px;
+  min-height: 24px;
+  box-sizing: border-box;
+  border-radius: 6px;
   cursor: pointer;
-  line-height: 1;
-  padding: 0 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
 }
 
 .close-mini-btn:hover {
+  background: #dc2626;
+  border-color: #dc2626;
   color: white;
+}
+
+.close-mini-btn svg {
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px;
+  min-height: 14px;
+  stroke: currentColor !important;
+  fill: none !important;
+  flex-shrink: 0;
+  display: block;
 }
 
 /* 5. Messages Area */
 .chat-messages {
   flex: 1;
-  padding: 15px;
+  min-height: 80px;
+  padding: 10px 12px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  background: #313338;
+  background: #0d0e11;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+}
+.chat-messages::-webkit-scrollbar       { width: 3px; }
+.chat-messages::-webkit-scrollbar-track { background: transparent; }
+.chat-messages::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.15); border-radius: 3px; }
+
+.chat-empty-state {
+  margin: auto;
+  color: #6b7280;
+  font-size: 12.5px;
+  text-align: center;
 }
 
-.message {
-  font-size: 0.95rem;
-  line-height: 1.4;
+/* --- MESSAGE ROWS (flat list, no bubbles — avatar, name+time, text) --- */
+.chat-msg-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  animation: msgIn 0.15s ease;
+}
+
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.chat-avatar {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.chat-msg-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-msg-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.chat-msg-sender {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e4e8;
+}
+
+.chat-msg-sender.own {
+  color: #60a5fa;
+}
+
+.chat-msg-time {
+  font-size: 10px;
+  color: #6b7280;
+}
+
+.chat-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #b6b9bf;
   word-wrap: break-word;
-  color: #dbdee1;
 }
 
-.message strong {
-  color: #5865F2;
-  margin-right: 6px;
+/* --- IMAGE MESSAGES --- */
+.chat-image-bubble {
+  max-width: 170px;
+  max-height: 170px;
+  border-radius: 10px;
+  display: block;
+  cursor: zoom-in;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: opacity 0.15s ease;
 }
+.chat-image-bubble:hover { opacity: 0.9; }
+
+/* --- FILE MESSAGES --- */
+.chat-file-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 7px 9px;
+  min-width: 150px;
+  max-width: 190px;
+  text-decoration: none;
+  transition: background 0.15s ease;
+}
+.chat-file-card:hover { background: rgba(255, 255, 255, 0.09); }
+
+.chat-file-icon {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 6px;
+  background: #3b82f6;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chat-file-icon svg { width: 14px !important; height: 14px !important; stroke: currentColor !important; fill: none !important; }
+
+.chat-file-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-file-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f2f3f5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-file-size {
+  font-size: 10.5px;
+  color: #8a8d93;
+}
+
+.chat-file-download {
+  color: #8a8d93;
+  flex-shrink: 0;
+}
+.chat-file-card:hover .chat-file-download { color: white; }
 
 /* 6. Input Area */
 .chat-input-area {
-  padding: 10px;
-  background: #2b2d31;
-  border-top: 1px solid #1e1f22;
+  padding: 9px 10px 11px;
+  background: #111214;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
 }
 
-.chat-input-area input {
+.chat-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* Pill-shaped message input */
+.chat-inp {
   flex: 1;
-  padding: 10px;
-  border-radius: 6px;
-  border: none;
-  background: #383a40;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #1c1d21;
   color: white;
   outline: none;
-  font-size: 0.9rem;
+  font-size: 12.5px;
+  min-width: 0;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
+.chat-inp:focus { border-color: #3b82f6; background: #22232a; }
+.chat-inp::placeholder { color: #6b7280; }
 
-.chat-input-area input:focus {
-  background: #404249;
-}
-
-.chat-input-area button {
-  padding: 0 15px;
-  background: #5865F2;
-  color: white;
+.chat-attach-btn,
+.chat-send-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
   border: none;
-  border-radius: 6px;
   cursor: pointer;
-  font-weight: bold;
-  font-size: 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
 }
 
-.chat-input-area button:hover {
-  background: #4752c4;
+.chat-attach-btn {
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #aaa;
 }
+.chat-attach-btn:hover:not(:disabled) { background: #3b82f6; border-color: #3b82f6; color: white; }
+.chat-attach-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Circular send button, matching the reference's pill-input + round-send
+   pairing rather than a rectangular text button. */
+.chat-send-btn {
+  border-radius: 50%;
+  background: #3b82f6;
+  color: white;
+}
+.chat-send-btn:hover:not(:disabled) { background: #2f6fe0; transform: scale(1.05); }
+.chat-send-btn:disabled { background: #22232a; color: #6b7280; cursor: not-allowed; }
+
+.chat-attach-btn svg,
+.chat-send-btn svg {
+  width: 15px !important;
+  height: 15px !important;
+  min-width: 15px;
+  min-height: 15px;
+  stroke: currentColor !important;
+  fill: none !important;
+  flex-shrink: 0;
+  display: block;
+}
+
+/* --- PENDING ATTACHMENT PREVIEW (before send) --- */
+.chat-pending-attachment {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: #1c1d21;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 5px 7px;
+}
+
+.chat-pending-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.chat-pending-icon {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 6px;
+  background: #3b82f6;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.chat-pending-icon svg { width: 13px !important; height: 13px !important; stroke: currentColor !important; fill: none !important; }
+
+.chat-pending-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #dbdee1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-pending-loading {
+  font-size: 12px;
+  color: #8a8d93;
+}
+
+.chat-pending-remove {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #8a8d93;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.chat-pending-remove:hover { background: #dc2626; color: white; }
+.chat-pending-remove svg { width: 12px !important; height: 12px !important; stroke: currentColor !important; fill: none !important; }
 
 /* 7. Red Notification Badge */
 .notification-badge {
   position: absolute;
   top: -2px;
   right: -2px;
-  background-color: #ff4757;
+  background-color: #dc2626;
   color: white;
   font-size: 11px;
   font-weight: bold;
-  height: 22px;
-  width: 22px;
+  height: 20px;
+  width: 20px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid #222;
+  border: 2px solid #0a0b0d;
   animation: popIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
 @keyframes popIn {
-  from {
-    transform: scale(0);
-  }
-
-  to {
-    transform: scale(1);
-  }
+  from { transform: scale(0); }
+  to   { transform: scale(1); }
 }
+
+/* 8. Image Lightbox */
+.chat-lightbox {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999999;
+  cursor: zoom-out;
+  animation: msgIn 0.15s ease;
+}
+
+.chat-lightbox img {
+  max-width: 90vw;
+  max-height: 90vh;
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  cursor: default;
+}
+
+.chat-lightbox-close {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.08);
+  color: white;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+}
+.chat-lightbox-close:hover { background: #dc2626; border-color: #dc2626; }
+.chat-lightbox-close svg { width: 20px !important; height: 20px !important; stroke: currentColor !important; fill: none !important; }

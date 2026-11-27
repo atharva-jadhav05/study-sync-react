@@ -4,6 +4,7 @@ const path = require('path');
 const cors = require('cors');
 const { AccessToken } = require('livekit-server-sdk');
 const { nanoid } = require('nanoid');
+const { MIB, ROOMS_MAX, TODO_MAX, isObject, isRoomId, readAttachment, readDrawing, createHistory } = require('./room-limits');
 
 const app = express();
 const http = require('http').createServer(app);
@@ -13,60 +14,57 @@ const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY;
 const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET;
 const PORT = process.env.PORT || 3000;
 const NODE_ENV = process.env.NODE_ENV || 'development';
-const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS 
-  ? process.env.ALLOWED_ORIGINS.split(',')
-  : ['http://localhost:5173'];
+const HOST = process.env.HOST || (NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+const LIVEKIT_URL = process.env.LIVEKIT_URL || (NODE_ENV === 'production' ? '' : 'ws://localhost:7880');
+const allowedOrigins = [
+  ...(process.env.ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map(origin => origin.trim()),
+  process.env.RENDER_EXTERNAL_URL,
+].filter(Boolean);
+const clientDist = path.join(__dirname, 'client', 'dist');
+const ROOM_CLEANUP_DELAY = 60_000;
 
-// Validate required environment variables
 if (!LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) {
-  console.error('❌ FATAL ERROR: Missing required environment variables!');
-  console.error('Please set LIVEKIT_API_KEY and LIVEKIT_API_SECRET in .env file');
-  console.error('Copy .env.example to .env and add your credentials');
+  console.error('Set LIVEKIT_API_KEY and LIVEKIT_API_SECRET before starting Study Sync.');
+  process.exit(1);
+}
+const liveKitProtocol = URL.canParse(LIVEKIT_URL) ? new URL(LIVEKIT_URL).protocol : null;
+if (liveKitProtocol !== 'wss:' && (NODE_ENV === 'production' || liveKitProtocol !== 'ws:')) {
+  console.error('Set LIVEKIT_URL to a valid WebSocket URL. Production requires wss://.');
   process.exit(1);
 }
 
-console.log('✅ Environment variables loaded successfully');
-console.log(`📡 CORS allowed origins: ${ALLOWED_ORIGINS.join(', ')}`);
-console.log(`🔧 Environment: ${NODE_ENV}`);
-
-// --- MIDDLEWARE ---
-app.use(cors({ 
-  origin: ALLOWED_ORIGINS, 
-  methods: ["GET", "POST"],
-  credentials: true
-}));
-
+app.disable('x-powered-by');
+app.use(cors({ origin: allowedOrigins }));
 const io = require('socket.io')(http, {
-  cors: { 
-    origin: ALLOWED_ORIGINS, 
-    methods: ["GET", "POST"],
-    credentials: true
-  }
+  cors: { origin: allowedOrigins },
+  allowRequest(req, callback) {
+    const { origin, host } = req.headers;
+    const sameOrigin = origin === 'https://' + host || origin === 'http://' + host;
+    callback(null, io.engine.clientsCount < 100 && (!origin || sameOrigin || allowedOrigins.includes(origin)));
+  },
+  maxHttpBufferSize: 8 * MIB,
 });
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(express.static(path.join(__dirname)));
+const activeRooms = new Set();
+const roomTimers = Object.create(null);
+const roomTimerConfig = Object.create(null);
+const roomVideos = Object.create(null);
+const roomCleanupTimers = Object.create(null);
+const roomTodos = Object.create(null);
+const chatHistory = createHistory({ maxEntries: 1000, maxRoomBytes: 8 * MIB, maxTotalBytes: 32 * MIB });
+const whiteboardHistory = createHistory({ maxEntries: 10000, maxRoomBytes: MIB, maxTotalBytes: 16 * MIB });
+const channel = roomId => 'study:' + roomId;
 
-// --- MEMORY STORAGE ---
-const roomTimers = {};
-const chatHistory = {};
-const roomVideos = {};
-const roomCleanupTimers = {};
-const whiteboardHistory = {};
-const roomTodos = {};
-
-// Configuration constants
-const MAX_CHAT_HISTORY = 1000;
-const MAX_WHITEBOARD_HISTORY = 10000;
-const ROOM_CLEANUP_DELAY = 5000;
+function timerDuration(value, fallback, maximum) {
+  return Number.isFinite(value) ? Math.min(Math.max(Math.round(value), 60), maximum) : fallback;
+}
 
 // --- HEALTH CHECK ENDPOINT ---
 app.get('/health', (req, res) => {
-  res.json({ 
-    status: 'ok', 
+  res.json({
+    status: 'ok',
     timestamp: new Date().toISOString(),
-    activeRooms: Object.keys(chatHistory).length,
+    activeRooms: activeRooms.size,
     environment: NODE_ENV,
     version: '1.0.0'
   });
@@ -77,44 +75,81 @@ app.get('/api/create-room', (req, res) => {
   try {
     const roomId = nanoid(10); // Secure random ID
     console.log('🎉 New room created:', roomId);
-    res.json({ roomId });
+    res.set('Cache-Control', 'no-store').json({ roomId });
   } catch (error) {
     console.error('Error creating room:', error);
     res.status(500).json({ error: 'Failed to create room' });
   }
 });
 
+app.use(express.static(clientDist));
+app.get(['/', '/room/:roomId'], (req, res, next) => {
+  res.sendFile(path.join(clientDist, 'index.html'), error => {
+    if (error?.code === 'ENOENT') {
+      res.status(503).send('Client build missing. Run npm run build or use the Vite development server.');
+    } else if (error) {
+      next(error);
+    }
+  });
+});
+
 // --- SOCKET.IO CONNECTION ---
 io.on('connection', (socket) => {
   console.log('👤 Client connected:', socket.id);
 
-  // 1. JOIN ROOM
-  socket.on('join-room', (roomId) => {
-    try {
-      if (!roomId || typeof roomId !== 'string') {
-        socket.emit('error', { message: 'Invalid room ID' });
+  let roomErrorAt = 0;
+  const reject = (message) => {
+    const now = Date.now();
+    if (now - roomErrorAt < 1500) return;
+    roomErrorAt = now;
+    socket.emit('room-error', { message });
+  };
+  const rateLimits = Object.create(null);
+  const allow = (key, max, windowMs = 1000) => {
+    const now = Date.now();
+    const budget = rateLimits[key];
+    if (!budget || now >= budget.until) {
+      rateLimits[key] = { until: now + windowMs, count: 1 };
+      return true;
+    }
+    return ++budget.count <= max;
+  };
+
+  const onRoomEvent = (event, handler, { scalar = false, limit = 30 } = {}) => {
+    socket.on(event, (payload) => {
+      const roomId = scalar ? payload : isObject(payload) ? payload.roomId : undefined;
+      if (!isRoomId(roomId) || socket.data.roomId !== roomId || !socket.rooms.has(channel(roomId))) {
+        return reject('Join the room before using its shared tools.');
+      }
+      if (!allow(event, limit)) {
+        if (event !== 'draw-line') reject('Too many requests. Try again in a moment.');
         return;
       }
+      handler(payload);
+    });
+  };
 
-      // Cancel cleanup if room was about to be cleaned
-      if (roomCleanupTimers[roomId]) {
-        clearTimeout(roomCleanupTimers[roomId]);
-        delete roomCleanupTimers[roomId];
+  const joinRoom = (roomId) => {
+    try {
+      if (!isRoomId(roomId)) return reject('Use a room code with letters, numbers, hyphens or underscores.');
+      if (socket.data.roomId) {
+        if (socket.data.roomId !== roomId) reject('Leave your current room first.');
+        return;
       }
-
-      socket.join(roomId);
-      socket.roomId = roomId;
-      console.log(`📥 ${socket.id} joined room: ${roomId}`);
-
-      // Send chat history
-      if (chatHistory[roomId]) {
-        chatHistory[roomId].forEach(msg => socket.emit('chat-message', msg));
+      if (!activeRooms.has(roomId) && activeRooms.size >= ROOMS_MAX) {
+        return reject('Study Sync is at room capacity. Try again shortly.');
       }
+      clearTimeout(roomCleanupTimers[roomId]);
+      delete roomCleanupTimers[roomId];
+      activeRooms.add(roomId);
+      socket.join(channel(roomId));
+      socket.data.roomId = roomId;
+      socket.emit('chat-history', chatHistory.get(roomId));
 
       // Send timer state
       const timerState = roomTimers[roomId];
       if (timerState) {
-        const elapsed = Math.floor((Date.now() - timerState.startTime) / 1000);
+        const elapsed = timerState.paused ? 0 : Math.floor((Date.now() - timerState.startTime) / 1000);
         const remaining = Math.max(timerState.remaining - elapsed, 0);
 
         socket.emit('timer-state', {
@@ -124,139 +159,95 @@ io.on('connection', (socket) => {
           paused: !!timerState.paused,
           loop: !!timerState.loop,
           studyDuration: timerState.studyDuration,
-          breakDuration: timerState.breakDuration
+          breakDuration: timerState.breakDuration,
+          sessionsCompleted: timerState.sessionsCompleted || 0
+        });
+      } else {
+        // No active countdown — still send whatever study/break durations
+        // were last configured for this room (defaults if never set) so a
+        // late joiner's pre-start screen matches everyone else's instead
+        // of silently resetting to 25/5.
+        const config = roomTimerConfig[roomId] || { studyDuration: 1500, breakDuration: 300 };
+        socket.emit('timer-state', {
+          mode: 'study',
+          time: config.studyDuration,
+          isRunning: false,
+          paused: false,
+          loop: false,
+          studyDuration: config.studyDuration,
+          breakDuration: config.breakDuration,
+          sessionsCompleted: 0
         });
       }
 
-      // Send video state
-      const videoState = roomVideos[roomId];
-      if (videoState) {
-        let currentSeek = videoState.timestamp;
-        if (videoState.isPlaying) {
-          const elapsedSeconds = (Date.now() - videoState.lastUpdated) / 1000;
-          currentSeek += elapsedSeconds;
-        }
-        currentSeek = Math.max(0, currentSeek);
-
-        console.log('📤 Sending video sync:', {
-          videoId: videoState.videoId,
-          isPlaying: videoState.isPlaying,
-          seekTime: currentSeek
-        });
-
-        socket.emit('video-sync-join', {
-          videoId: videoState.videoId,
-          isPlaying: videoState.isPlaying,
-          seekTime: currentSeek
-        });
-      }
-
-      // Send whiteboard history
-      if (whiteboardHistory[roomId]) {
-        socket.emit('load-history', whiteboardHistory[roomId]);
-      }
-
-      // Send todos
-      if (roomTodos[roomId]) {
-        socket.emit('todos-updated', { todos: roomTodos[roomId] });
-      }
-
+      sendVideoState(roomId, true);
+      socket.emit('load-history', whiteboardHistory.get(roomId));
+      socket.emit('todos-updated', { todos: roomTodos[roomId] || [] });
+      socket.emit('room-joined');
     } catch (error) {
       console.error('Error in join-room:', error);
-      socket.emit('error', { message: 'Failed to join room' });
+      reject('Failed to join the room.');
     }
-  });
+  };
+  socket.on('join-room', roomId => { if (allow('join-room', 4)) joinRoom(roomId); });
 
-  // 2. LIVEKIT TOKEN GENERATION
-  socket.on('get-livekit-token', async ({ roomId, userName }) => {
+  onRoomEvent('get-livekit-token', async ({ roomId, userName }) => {
     try {
-      if (!roomId || !userName) {
-        socket.emit('error', { message: 'Missing roomId or userName' });
-        return;
-      }
-
-      // Sanitize userName
-      const sanitizedUserName = userName.trim().substring(0, 50);
-
-      const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
-        identity: sanitizedUserName,
+      const name = typeof userName === 'string' ? userName.trim().slice(0, 50) : '';
+      if (!name) return reject('A display name is required for the call.');
+      const token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
+        identity: socket.id,
+        name,
+        ttl: '10m',
       });
-
-      at.addGrant({ roomJoin: true, room: roomId });
-      const token = await at.toJwt();
-
-      console.log(`🔑 Token generated for "${sanitizedUserName}" in room ${roomId}`);
-      socket.emit('livekit-token', token);
+      token.addGrant({ roomJoin: true, room: roomId });
+      socket.emit('livekit-token', { token: await token.toJwt(), url: LIVEKIT_URL });
     } catch (error) {
-      console.error('❌ Token generation failed:', error);
-      socket.emit('error', { message: 'Failed to generate access token' });
+      console.error('Token generation failed:', error);
+      reject('Failed to join the call.');
     }
-  });
+  }, { limit: 2 });
 
-  // 3. VIDEO STATE REQUEST
-  socket.on('request-video-state', (roomId) => {
-    try {
-      if (!roomId) return;
-
-      const videoState = roomVideos[roomId];
-      if (videoState) {
-        let currentSeek = videoState.timestamp;
-        if (videoState.isPlaying) {
-          const elapsedSeconds = (Date.now() - videoState.lastUpdated) / 1000;
-          currentSeek += elapsedSeconds;
-        }
-        currentSeek = Math.max(0, currentSeek);
-
-        socket.emit('video-sync-join', {
-          videoId: videoState.videoId,
-          isPlaying: videoState.isPlaying,
-          seekTime: currentSeek
-        });
-      }
-    } catch (error) {
-      console.error('Error in request-video-state:', error);
+  function sendVideoState(roomId, clearIfEmpty = false) {
+    const state = roomVideos[roomId];
+    if (!state) {
+      if (clearIfEmpty) socket.emit('video-clear');
+      return;
     }
-  });
+    const elapsed = state.isPlaying ? (Date.now() - state.lastUpdated) / 1000 : 0;
+    socket.emit('video-sync-join', {
+      videoId: state.videoId,
+      isPlaying: state.isPlaying,
+      seekTime: Math.max(0, state.timestamp + elapsed),
+    });
+  }
+  onRoomEvent('request-video-state', sendVideoState, { scalar: true, limit: 4 });
 
-  // 4. CHAT
-  socket.on('chat-message', ({ roomId, message, sender }) => {
-    try {
-      if (!roomId || !message || !sender) return;
-
-      // Sanitize inputs
-      const sanitizedMessage = message.trim().substring(0, 500);
-      const sanitizedSender = sender.trim().substring(0, 20);
-
-      if (!sanitizedMessage) return;
-
-      const msg = { 
-        sender: sanitizedSender, 
-        message: sanitizedMessage,
-        timestamp: Date.now()
-      };
-
-      if (!chatHistory[roomId]) chatHistory[roomId] = [];
-      
-      // Limit chat history to prevent memory bloat
-      if (chatHistory[roomId].length >= MAX_CHAT_HISTORY) {
-        chatHistory[roomId].shift(); // Remove oldest message
-      }
-      
-      chatHistory[roomId].push(msg);
-      io.to(roomId).emit('chat-message', msg);
-    } catch (error) {
-      console.error('Error in chat-message:', error);
+  onRoomEvent('chat-message', ({ roomId, message, sender, attachment }) => {
+    if (typeof sender !== 'string' || !sender.trim() || typeof message !== 'string') return;
+    if (attachment != null && !allow('attachments', 3, 30_000)) {
+      return reject('Attachment limit reached. Try again in a moment.');
     }
-  });
+    const file = attachment == null ? null : readAttachment(attachment);
+    if (attachment != null && !file) return reject('The attachment could not be sent.');
+    const msg = {
+      id: nanoid(), sender: sender.trim().slice(0, 20), message: message.trim().slice(0, 500),
+      attachment: file, timestamp: Date.now(),
+    };
+    if (!msg.message && !msg.attachment) return;
+    const first = chatHistory.append(roomId, msg, Buffer.byteLength(JSON.stringify(msg)));
+    if (!first) return reject('Chat storage is full. Try again shortly.');
+    io.to(channel(roomId)).emit('chat-message', msg, first.id);
+  }, { limit: 8 });
 
   // 5. VIDEO LOAD
-  socket.on('video-load', ({ roomId, videoId }) => {
+  onRoomEvent('video-load', ({ roomId, videoId }) => {
     try {
-      if (!roomId || !videoId) return;
+      if (typeof videoId !== 'string') return;
 
       // Validate YouTube video ID format (11 characters, alphanumeric + _ -)
       if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
-        socket.emit('error', { message: 'Invalid YouTube video ID' });
+        reject('Invalid YouTube video ID.');
         return;
       }
 
@@ -267,7 +258,7 @@ io.on('connection', (socket) => {
         lastUpdated: Date.now()
       };
 
-      io.to(roomId).emit('video-load', videoId);
+      io.to(channel(roomId)).emit('video-load', videoId);
       console.log(`📺 Video loaded in room ${roomId}: ${videoId}`);
     } catch (error) {
       console.error('Error in video-load:', error);
@@ -275,47 +266,59 @@ io.on('connection', (socket) => {
   });
 
   // 6. VIDEO CLEAR
-  socket.on('video-clear', (roomId) => {
+  onRoomEvent('video-clear', (roomId) => {
     try {
       if (!roomId) return;
-      
+
       if (roomVideos[roomId]) {
         delete roomVideos[roomId];
       }
-      
-      io.to(roomId).emit('video-clear');
+
+      io.to(channel(roomId)).emit('video-clear');
       console.log(`🗑️ Video cleared in room ${roomId}`);
     } catch (error) {
       console.error('Error in video-clear:', error);
     }
-  });
+  }, { scalar: true });
 
   // 7. VIDEO ACTION
-  socket.on('video-action', ({ roomId, action, time }) => {
+  onRoomEvent('video-action', ({ roomId, action, time }) => {
     try {
-      if (!roomId || !action) return;
-
-      if (!roomVideos[roomId]) {
-        roomVideos[roomId] = {
-          videoId: null,
-          isPlaying: false,
-          timestamp: 0,
-          lastUpdated: Date.now()
-        };
-      }
-
-      roomVideos[roomId].isPlaying = (action === 'play');
-      roomVideos[roomId].timestamp = Math.max(0, time || 0);
+      if (!roomVideos[roomId] || !['play', 'pause'].includes(action) || !Number.isFinite(time)) return;
+      time = Math.min(Math.max(time, 0), 7 * 24 * 60 * 60);
+      roomVideos[roomId].isPlaying = action === 'play';
+      roomVideos[roomId].timestamp = time;
       roomVideos[roomId].lastUpdated = Date.now();
 
-      socket.to(roomId).emit('video-action', { action, time });
+      socket.to(channel(roomId)).emit('video-action', { action, time });
     } catch (error) {
       console.error('Error in video-action:', error);
     }
   });
 
+  // 7b. UPDATE TIMER CONFIG (edit study/break duration before starting)
+  onRoomEvent('update-timer-config', ({ roomId, studyDuration, breakDuration }) => {
+    try {
+      if (!roomId) return;
+
+      // Only while nothing is actively counting down for this room — an
+      // edit landing mid-session would silently rewrite someone else's
+      // in-progress countdown, which is never what's intended here.
+      if (roomTimers[roomId]) return;
+
+      // Clamp to sane bounds: 1 min–4 hrs for study, 1 min–1 hr for break.
+      const sanitizedStudy = timerDuration(studyDuration, 1500, 14400);
+      const sanitizedBreak = timerDuration(breakDuration, 300, 3600);
+
+      roomTimerConfig[roomId] = { studyDuration: sanitizedStudy, breakDuration: sanitizedBreak };
+      io.to(channel(roomId)).emit('timer-config-updated', roomTimerConfig[roomId]);
+    } catch (error) {
+      console.error('Error in update-timer-config:', error);
+    }
+  });
+
   // 8. START TIMER
-  socket.on('start-timer', ({ roomId, studyDuration, breakDuration, loop }) => {
+  onRoomEvent('start-timer', ({ roomId, studyDuration, breakDuration, loop }) => {
     try {
       if (!roomId) return;
 
@@ -324,46 +327,74 @@ io.on('connection', (socket) => {
         clearInterval(roomTimers[roomId].intervalId);
       }
 
+      const sanitizedStudy = timerDuration(studyDuration, 1500, 14400);
+      const sanitizedBreak = timerDuration(breakDuration, 300, 3600);
+
+      // Keep the persistent config in sync too, so it's still correct if
+      // the timer later stops naturally and falls back to "not running".
+      roomTimerConfig[roomId] = { studyDuration: sanitizedStudy, breakDuration: sanitizedBreak };
+
       const startTime = Date.now();
       roomTimers[roomId] = {
         mode: 'study',
-        remaining: Number(studyDuration) || 1500,
-        studyDuration: Number(studyDuration) || 1500,
-        breakDuration: Number(breakDuration) || 300,
-        loop: !!loop,
+        remaining: sanitizedStudy,
+        studyDuration: sanitizedStudy,
+        breakDuration: sanitizedBreak,
+        loop: loop === true,
         startTime,
         intervalId: null,
-        paused: false
+        paused: false,
+        sessionsCompleted: 0
       };
 
       const tick = () => {
         if (!roomTimers[roomId] || roomTimers[roomId].paused) return;
-        
+
         const elapsed = Math.floor((Date.now() - roomTimers[roomId].startTime) / 1000);
         const timeLeft = Math.max(roomTimers[roomId].remaining - elapsed, 0);
-        
-        io.to(roomId).emit('timer-update', { 
-          mode: roomTimers[roomId].mode, 
-          time: timeLeft 
+
+        io.to(channel(roomId)).emit('timer-update', {
+          mode: roomTimers[roomId].mode,
+          time: timeLeft,
+          sessionsCompleted: roomTimers[roomId].sessionsCompleted
         });
 
         if (timeLeft <= 0) {
           const currentMode = roomTimers[roomId].mode;
-          io.to(roomId).emit('timer-phase-complete', { mode: currentMode });
-          
+
+          // A "session" is one completed focus/study block — matches the
+          // classic Pomodoro convention of counting finished work
+          // intervals, not breaks.
+          if (currentMode === 'study') {
+            roomTimers[roomId].sessionsCompleted = (roomTimers[roomId].sessionsCompleted || 0) + 1;
+          }
+
+          io.to(channel(roomId)).emit('timer-phase-complete', {
+            mode: currentMode,
+            sessionsCompleted: roomTimers[roomId].sessionsCompleted
+          });
+
           const isStudy = currentMode === 'study';
-          
+
           // Stop if break ended and no loop
           if (!isStudy && !roomTimers[roomId].loop) {
+            const finishedStudyDuration = roomTimers[roomId].studyDuration;
+            const finishedBreakDuration = roomTimers[roomId].breakDuration;
             clearInterval(roomTimers[roomId].intervalId);
             delete roomTimers[roomId];
-            io.to(roomId).emit('timer-reset');
-            io.to(roomId).emit('timer-state', {
+            io.to(channel(roomId)).emit('timer-reset');
+            io.to(channel(roomId)).emit('timer-state', {
               mode: 'study',
-              time: 25 * 60,
+              // Fall back to the durations that were actually used for
+              // this session rather than a hardcoded 25:00, so the
+              // pre-start screen still reflects what the room configured.
+              time: finishedStudyDuration,
               isRunning: false,
               paused: false,
-              loop: false
+              loop: false,
+              studyDuration: finishedStudyDuration,
+              breakDuration: finishedBreakDuration,
+              sessionsCompleted: 0
             });
             return;
           }
@@ -375,12 +406,13 @@ io.on('connection', (socket) => {
             : roomTimers[roomId].studyDuration;
           roomTimers[roomId].startTime = Date.now();
 
-          io.to(roomId).emit('timer-state', {
+          io.to(channel(roomId)).emit('timer-state', {
             mode: roomTimers[roomId].mode,
             time: roomTimers[roomId].remaining,
             isRunning: true,
             paused: false,
-            loop: roomTimers[roomId].loop
+            loop: roomTimers[roomId].loop,
+            sessionsCompleted: roomTimers[roomId].sessionsCompleted
           });
         }
       };
@@ -388,13 +420,14 @@ io.on('connection', (socket) => {
       roomTimers[roomId].intervalId = setInterval(tick, 1000);
       tick();
 
-      io.to(roomId).emit('timer-started');
-      io.to(roomId).emit('timer-state', {
+      io.to(channel(roomId)).emit('timer-started');
+      io.to(channel(roomId)).emit('timer-state', {
         mode: roomTimers[roomId].mode,
         time: roomTimers[roomId].remaining,
         isRunning: true,
         paused: false,
-        loop: roomTimers[roomId].loop
+        loop: roomTimers[roomId].loop,
+        sessionsCompleted: roomTimers[roomId].sessionsCompleted
       });
 
       console.log(`⏱️ Timer started in room ${roomId} (${studyDuration}s study, ${breakDuration}s break)`);
@@ -404,7 +437,7 @@ io.on('connection', (socket) => {
   });
 
   // 9. PAUSE TIMER
-  socket.on('pause-timer', ({ roomId }) => {
+  onRoomEvent('pause-timer', ({ roomId }) => {
     try {
       if (!roomId || !roomTimers[roomId]) return;
 
@@ -412,14 +445,15 @@ io.on('connection', (socket) => {
         const elapsed = Math.floor((Date.now() - roomTimers[roomId].startTime) / 1000);
         roomTimers[roomId].remaining = Math.max(roomTimers[roomId].remaining - elapsed, 0);
         roomTimers[roomId].paused = true;
-        
-        io.to(roomId).emit('timer-paused');
-        io.to(roomId).emit('timer-state', {
+
+        io.to(channel(roomId)).emit('timer-paused');
+        io.to(channel(roomId)).emit('timer-state', {
           mode: roomTimers[roomId].mode,
           time: roomTimers[roomId].remaining,
           isRunning: !!roomTimers[roomId].intervalId,
           paused: true,
-          loop: roomTimers[roomId].loop
+          loop: roomTimers[roomId].loop,
+          sessionsCompleted: roomTimers[roomId].sessionsCompleted || 0
         });
 
         console.log(`⏸️ Timer paused in room ${roomId}`);
@@ -430,21 +464,22 @@ io.on('connection', (socket) => {
   });
 
   // 10. RESUME TIMER
-  socket.on('resume-timer', ({ roomId }) => {
+  onRoomEvent('resume-timer', ({ roomId }) => {
     try {
       if (!roomId || !roomTimers[roomId]) return;
 
       if (roomTimers[roomId].paused) {
         roomTimers[roomId].startTime = Date.now();
         roomTimers[roomId].paused = false;
-        
-        io.to(roomId).emit('timer-resumed');
-        io.to(roomId).emit('timer-state', {
+
+        io.to(channel(roomId)).emit('timer-resumed');
+        io.to(channel(roomId)).emit('timer-state', {
           mode: roomTimers[roomId].mode,
           time: roomTimers[roomId].remaining,
           isRunning: true,
           paused: false,
-          loop: roomTimers[roomId].loop
+          loop: roomTimers[roomId].loop,
+          sessionsCompleted: roomTimers[roomId].sessionsCompleted || 0
         });
 
         console.log(`▶️ Timer resumed in room ${roomId}`);
@@ -455,7 +490,7 @@ io.on('connection', (socket) => {
   });
 
   // 11. RESET TIMER
-  socket.on('reset-timer', ({ roomId }) => {
+  onRoomEvent('reset-timer', ({ roomId }) => {
     try {
       if (!roomId) return;
 
@@ -463,14 +498,19 @@ io.on('connection', (socket) => {
         clearInterval(roomTimers[roomId].intervalId);
         delete roomTimers[roomId];
       }
-      
-      io.to(roomId).emit('timer-reset');
-      io.to(roomId).emit('timer-state', {
+
+      const config = roomTimerConfig[roomId] || { studyDuration: 1500, breakDuration: 300 };
+
+      io.to(channel(roomId)).emit('timer-reset');
+      io.to(channel(roomId)).emit('timer-state', {
         mode: 'study',
-        time: 25 * 60,
+        time: config.studyDuration,
         isRunning: false,
         paused: false,
-        loop: false
+        loop: false,
+        studyDuration: config.studyDuration,
+        breakDuration: config.breakDuration,
+        sessionsCompleted: 0
       });
 
       console.log(`🔄 Timer reset in room ${roomId}`);
@@ -479,54 +519,29 @@ io.on('connection', (socket) => {
     }
   });
 
-  // 12. WHITEBOARD - DRAW
-  socket.on('draw-line', (data) => {
-    try {
-      const { roomId } = data;
-      if (!roomId) return;
-
-      if (!whiteboardHistory[roomId]) {
-        whiteboardHistory[roomId] = [];
-      }
-      
-      // Limit whiteboard history to prevent memory issues
-      if (whiteboardHistory[roomId].length >= MAX_WHITEBOARD_HISTORY) {
-        whiteboardHistory[roomId].shift(); // Remove oldest
-        console.log(`⚠️ Whiteboard history limit reached in room ${roomId}, removing oldest entry`);
-      }
-      
-      whiteboardHistory[roomId].push(data);
-      socket.to(roomId).emit('draw-line', data);
-    } catch (error) {
-      console.error('Error in draw-line:', error);
+  onRoomEvent('draw-line', (data) => {
+    const drawing = readDrawing(data);
+    if (!drawing) return;
+    const { roomId } = drawing;
+    if (!whiteboardHistory.append(roomId, drawing, Buffer.byteLength(JSON.stringify(drawing)))) {
+      return reject('Whiteboard storage is full. Try again shortly.');
     }
-  });
-
-  // 13. WHITEBOARD - CLEAR
-  socket.on('clear-board', ({ roomId }) => {
-    try {
-      if (!roomId) return;
-
-      if (whiteboardHistory[roomId]) {
-        whiteboardHistory[roomId] = [];
-      }
-      
-      socket.to(roomId).emit('clear-board');
-      console.log(`🎨 Whiteboard cleared in room ${roomId}`);
-    } catch (error) {
-      console.error('Error in clear-board:', error);
-    }
+    socket.to(channel(roomId)).emit('draw-line', drawing);
+  }, { limit: 240 });
+  onRoomEvent('clear-board', ({ roomId }) => {
+    whiteboardHistory.clear(roomId);
+    socket.to(channel(roomId)).emit('clear-board');
   });
 
   // 14. TODO - GET
-  socket.on('get-todos', ({ roomId }) => {
+  onRoomEvent('get-todos', ({ roomId }) => {
     try {
       if (!roomId) return;
 
       if (!roomTodos[roomId]) {
         roomTodos[roomId] = [];
       }
-      
+
       socket.emit('todos-updated', { todos: roomTodos[roomId] });
     } catch (error) {
       console.error('Error in get-todos:', error);
@@ -534,12 +549,15 @@ io.on('connection', (socket) => {
   });
 
   // 15. TODO - ADD
-  socket.on('add-todo', ({ roomId, todo }) => {
+  onRoomEvent('add-todo', ({ roomId, todo }) => {
     try {
-      if (!roomId || !todo || !todo.text) return;
+      if (!isObject(todo) || typeof todo.text !== 'string') return;
 
       const sanitizedText = todo.text.trim().substring(0, 100);
       if (!sanitizedText) return;
+
+      const ALLOWED_PRIORITIES = ['low', 'medium', 'high'];
+      const sanitizedPriority = ALLOWED_PRIORITIES.includes(todo.priority) ? todo.priority : 'medium';
 
       if (!roomTodos[roomId]) {
         roomTodos[roomId] = [];
@@ -549,12 +567,14 @@ io.on('connection', (socket) => {
         id: Date.now() + Math.random(),
         text: sanitizedText,
         completed: false,
+        priority: sanitizedPriority,
         createdBy: socket.id,
         createdAt: Date.now()
       };
 
+      if (roomTodos[roomId].length >= TODO_MAX) return reject('This list is full. Delete a task before adding more.');
       roomTodos[roomId].push(newTodo);
-      io.to(roomId).emit('todos-updated', { todos: roomTodos[roomId] });
+      io.to(channel(roomId)).emit('todos-updated', { todos: roomTodos[roomId] });
       console.log(`✅ Todo added in room ${roomId}: "${sanitizedText}"`);
     } catch (error) {
       console.error('Error in add-todo:', error);
@@ -562,15 +582,15 @@ io.on('connection', (socket) => {
   });
 
   // 16. TODO - TOGGLE
-  socket.on('toggle-todo', ({ roomId, todoId }) => {
+  onRoomEvent('toggle-todo', ({ roomId, todoId }) => {
     try {
-      if (!roomId || !todoId) return;
+      if (!Number.isFinite(todoId)) return;
       if (!roomTodos[roomId]) return;
 
       const todo = roomTodos[roomId].find(t => t.id === todoId);
       if (todo) {
         todo.completed = !todo.completed;
-        io.to(roomId).emit('todos-updated', { todos: roomTodos[roomId] });
+        io.to(channel(roomId)).emit('todos-updated', { todos: roomTodos[roomId] });
         console.log(`✅ Todo toggled in room ${roomId}`);
       }
     } catch (error) {
@@ -579,80 +599,61 @@ io.on('connection', (socket) => {
   });
 
   // 17. TODO - DELETE
-  socket.on('delete-todo', ({ roomId, todoId }) => {
+  onRoomEvent('delete-todo', ({ roomId, todoId }) => {
     try {
-      if (!roomId || !todoId) return;
+      if (!Number.isFinite(todoId)) return;
       if (!roomTodos[roomId]) return;
 
       roomTodos[roomId] = roomTodos[roomId].filter(t => t.id !== todoId);
-      io.to(roomId).emit('todos-updated', { todos: roomTodos[roomId] });
+      io.to(channel(roomId)).emit('todos-updated', { todos: roomTodos[roomId] });
       console.log(`🗑️ Todo deleted from room ${roomId}`);
     } catch (error) {
       console.error('Error in delete-todo:', error);
     }
   });
 
-  // 18. DISCONNECT HANDLER
-  socket.on('disconnecting', () => {
-    try {
-      const roomId = socket.roomId;
-      if (!roomId) return;
-
-      console.log(`👋 ${socket.id} disconnecting from room: ${roomId}`);
-
-      const room = io.sockets.adapter.rooms.get(roomId);
-      
-      // If last person in room, schedule cleanup
-      if (!room || room.size <= 1) {
-        roomCleanupTimers[roomId] = setTimeout(() => {
-          console.log(`🧹 Cleaning up empty room: ${roomId}`);
-          
-          // Clear timer interval
-          if (roomTimers[roomId]?.intervalId) {
-            clearInterval(roomTimers[roomId].intervalId);
-          }
-          
-          // Delete all room data
-          delete roomTimers[roomId];
-          delete chatHistory[roomId];
-          delete roomVideos[roomId];
-          delete whiteboardHistory[roomId];
-          delete roomTodos[roomId];
-          delete roomCleanupTimers[roomId];
-        }, ROOM_CLEANUP_DELAY);
-      }
-    } catch (error) {
-      console.error('Error in disconnect:', error);
-    }
-  });
+  if (socket.handshake.auth.roomId !== undefined) joinRoom(socket.handshake.auth.roomId);
 
   socket.on('disconnect', () => {
-    console.log('👤 Client disconnected:', socket.id);
+    const roomId = socket.data.roomId;
+    if (!roomId || io.sockets.adapter.rooms.has(channel(roomId))) return;
+    roomCleanupTimers[roomId] = setTimeout(() => {
+      clearInterval(roomTimers[roomId]?.intervalId);
+      delete roomTimers[roomId];
+      delete roomTimerConfig[roomId];
+      delete roomVideos[roomId];
+      delete roomTodos[roomId];
+      delete roomCleanupTimers[roomId];
+      chatHistory.clear(roomId);
+      whiteboardHistory.clear(roomId);
+      activeRooms.delete(roomId);
+    }, ROOM_CLEANUP_DELAY);
+    roomCleanupTimers[roomId].unref();
   });
 });
 
 // --- GRACEFUL SHUTDOWN ---
 process.on('SIGTERM', () => {
   console.log('👋 SIGTERM signal received, shutting down gracefully...');
-  
+
   // Clear all timer intervals
   Object.values(roomTimers).forEach(timer => {
     if (timer.intervalId) {
       clearInterval(timer.intervalId);
     }
   });
-  
+
   // Clear all cleanup timers
   Object.values(roomCleanupTimers).forEach(timer => {
     clearTimeout(timer);
   });
-  
+
   // Close server
-  http.close(() => {
+  io.close(() => {
     console.log('✅ Server closed gracefully');
     process.exit(0);
   });
-  
+
   // Force close after 10 seconds
   setTimeout(() => {
     console.error('❌ Forced shutdown after timeout');
@@ -666,12 +667,12 @@ process.on('SIGINT', () => {
 });
 
 // --- START SERVER ---
-http.listen(PORT, () => {
+http.listen(PORT, HOST, () => {
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('  🎓 Study Sync Server');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log(`  🚀 Server:  http://localhost:${PORT}`);
-  console.log(`  💚 Health:  http://localhost:${PORT}/health`);
+  console.log(`  🚀 Server:  http://localhost:${http.address().port}`);
+  console.log(`  💚 Health:  http://localhost:${http.address().port}/health`);
   console.log(`  🔑 LiveKit: ${LIVEKIT_API_KEY ? '✓ Configured' : '✗ Missing'}`);
   console.log(`  🌍 Mode:    ${NODE_ENV}`);
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');

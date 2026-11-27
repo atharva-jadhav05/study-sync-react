@@ -1,5 +1,18 @@
 /* ========================================= */
 /* YOUTUBE PLAYER WIDGET                */
+/* Same dark system as the rest of the app:  */
+/* #0a0b0d/#0d0e11 surfaces, #16171b inputs, */
+/* #3b82f6 accent, #dc2626 destructive red.  */
+/*                                            */
+/* NOTE: every rule below is scoped under     */
+/* `.youtube-box` on purpose. Names like      */
+/* `.resize-handle` / `.player-wrapper` are   */
+/* generic enough to collide with another     */
+/* component's class of the same name         */
+/* elsewhere in the app — scoping guarantees  */
+/* this stylesheet can't be silently          */
+/* overridden by (or bleed into) anything     */
+/* outside this widget.                       */
 /* ========================================= */
 
 .youtube-box {
@@ -7,129 +20,204 @@
 
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
 
-  background: #1e1f22;
-  border: 1px solid #444;
-  border-radius: 12px;
+  /* This widget is very likely rendered inside some parent row/grid of
+     floating overlays. If that ancestor uses the flexbox/grid default of
+     `align-items: stretch`, then any time our own height resolves to
+     'auto' (i.e. whenever no video is loaded — see the inline style in
+     the JSX) the box would get stretched to fill the ancestor's full
+     cross-axis size instead of hugging its own content. That's what was
+     making the popup go "extra long" right after hitting Clear. Pinning
+     align-self/justify-self to flex-start opts this box out of stretch
+     behavior regardless of what kind of container it lives in. */
+  align-self: flex-start;
+  justify-self: flex-start;
+  flex-shrink: 0;
+
+  background: #0c0d10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.8);
   overflow: hidden;
-  min-width: 320px;
+  min-width: 260px;
 }
 
-/* --- DRAGGABLE HEADER / RESIZE HANDLE --- */
-.resize-handle {
+/* --- HEADER / RESIZE HANDLE ---
+   The whole bar is still the mousedown target for resizing (unchanged
+   behavior) — only the visual affordance moved from the left to the
+   right, grouped with the close button, with a title label taking the
+   left side instead. */
+.youtube-box .resize-handle {
   position: relative;
-  /* Fix overlapping issue */
   width: 100%;
-  height: 32px;
-  /* Slightly taller for better touch */
-  background: #2b2d31;
-  border-bottom: 1px solid #1e1f22;
+  height: 28px;
+  background: #0f1013;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   cursor: grab;
   z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
-  font-size: 14px;
+  box-sizing: border-box;
+  /* Right padding matches the box's own border-radius (10px) so the
+     header-actions buttons never sit flush against the rounded corner —
+     that's what was making the close button look clipped/"cut off",
+     like it was poking out past the edge of the widget. */
+  padding: 0 10px 0 12px;
   user-select: none;
-  font-weight: 600;
-  color: #ccc;
 }
 
-.resize-handle span {
+.youtube-box .resize-handle:active {
+  cursor: grabbing;
+  background: #17181c;
+}
+
+.youtube-box .yt-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #8a8d93;
+  letter-spacing: 0.2px;
+}
+
+.youtube-box .yt-header-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
-.resize-handle:active {
-  cursor: grabbing;
-  background: #32353b;
+.youtube-box .yt-resize-affordance {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6b7280;
+  width: 22px !important;
+  height: 22px !important;
+  min-width: 22px;
+  min-height: 22px;
+  box-sizing: border-box;
+  border-radius: 5px;
+  cursor: nwse-resize;
+  flex-shrink: 0;
 }
 
-.yt-close-btn {
+.youtube-box .yt-close-btn {
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: #aaa;
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
+  /* !important + min-width/min-height + explicit box-sizing/padding/line-height:
+     belt-and-suspenders against any app-wide `button` reset (padding,
+     min-width, etc.) that could otherwise stretch this into the
+     non-square red bar seen in the screenshot and swallow the X icon. */
+  width: 20px !important;
+  height: 20px !important;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0 !important;
+  margin: 0;
+  line-height: 1;
+  box-sizing: border-box;
+  border-radius: 5px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  flex-shrink: 0;
   transition: all 0.2s;
 }
 
-.yt-close-btn:hover {
-  background: #da373c;
-  border-color: #da373c;
+.youtube-box .yt-close-btn:hover {
+  background: #dc2626;
+  border-color: #dc2626;
   color: white;
 }
 
 /* --- CONTROLS BAR --- */
-.yt-controls {
-  padding: 12px;
-  background: #313338;
+.youtube-box .yt-controls {
+  padding: 10px;
+  background: #0d0e11;
   display: flex;
   gap: 8px;
-  border-bottom: 1px solid #1e1f22;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   align-items: center;
+  box-sizing: border-box;
 }
 
 /* INPUT FIELD */
-.yt-controls input {
+.youtube-box .yt-controls input {
   flex: 1;
-  padding: 8px 12px;
-  border-radius: 4px;
+  padding: 7px 10px;
+  border-radius: 5px;
   border: none;
-  background: #1e1f22;
+  background: #16171b;
   color: #dbdee1;
   outline: none;
-  font-size: 13px;
+  font-size: 12.5px;
   transition: box-shadow 0.2s;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
-.yt-controls input:focus {
-  box-shadow: 0 0 0 2px #5865F2;
+.youtube-box .yt-controls input:focus {
+  box-shadow: 0 0 0 2px #3b82f6;
 }
 
-.yt-controls input::placeholder {
-  color: #72767d;
+.youtube-box .yt-controls input::placeholder {
+  color: #6b7280;
 }
 
-/* BUTTONS */
-.yt-controls button {
-  padding: 8px 16px;
+/* BUTTONS — shared base */
+.youtube-box .yt-controls button {
+  padding: 7px 14px;
   border: none;
-  border-radius: 4px;
+  border-radius: 5px;
   cursor: pointer;
   font-weight: 600;
   color: white;
-  font-size: 13px;
+  font-size: 12.5px;
   transition: all 0.2s;
-  background: #5865F2;
   white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex-shrink: 0;
 }
 
-.yt-controls button:hover {
-  background: #4752c4;
+.youtube-box .yt-load-btn {
+  background: #3b82f6;
 }
+.youtube-box .yt-load-btn:hover { background: #2f6fe0; }
+
+.youtube-box .yt-play-btn {
+  background: #16a34a;
+  min-width: 34px;
+  padding: 7px 10px;
+}
+.youtube-box .yt-play-btn:hover { background: #15803d; }
+.youtube-box .yt-play-btn.is-playing {
+  background: #22232a;
+}
+.youtube-box .yt-play-btn.is-playing:hover { background: #2a2b33; }
+
+.youtube-box .yt-clear-btn {
+  background: #dc2626;
+}
+.youtube-box .yt-clear-btn:hover { background: #b91c1c; }
 
 /* --- VIDEO AREA --- */
-.player-wrapper {
+.youtube-box .player-wrapper {
   background: black;
   width: 100%;
   flex: 1;
-  /* Take remaining height */
   position: relative;
   min-height: 0;
+  box-sizing: border-box;
 }
 
 /* Ensure the iframe fills the wrapper */
-#yt-player-frame {
+.youtube-box #yt-player-frame {
   width: 100%;
   height: 100%;
   border: none;

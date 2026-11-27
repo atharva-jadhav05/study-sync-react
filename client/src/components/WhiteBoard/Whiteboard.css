@@ -14,27 +14,46 @@
     box-sizing: border-box;
 }
 
-/* --- SIDEBAR --- */
-.whiteboard-sidebar {
+/* --- SIDEBAR ---
+   overflow-y: auto (was `overflow: visible`) so the sidebar scrolls instead
+   of clipping/overlapping content when the window is shrunk shorter than
+   its contents. This used to rely on `overflow: visible` so the shape
+   popover could escape the sidebar's bounds — that's no longer needed
+   since popovers are now position:fixed with JS-computed coordinates.
+
+   NOTE: every selector below is scoped under `.whiteboard-wrapper` on
+   purpose. Class names like `.sidebar-btn` / `.sidebar-group` are generic
+   enough that another component elsewhere in the app (e.g. ChatBox) could
+   define the same class name for its own UI. Without scoping, a same-
+   specificity `!important` rule defined elsewhere and loaded later in the
+   bundle wins the cascade tie (source order wins ties, not us), which is
+   exactly the kind of bug that shrinks icons down to a sliver even though
+   this stylesheet "looks right" on its own. Prefixing with the wrapper's
+   already-unique root class bumps our specificity above any unscoped
+   same-name rule, so this stylesheet can no longer be silently overridden. */
+.whiteboard-wrapper .whiteboard-sidebar {
     width: 90px;
     height: 100%;
     background: #1a1a1a;
     display: flex;
     flex-direction: column;
-    
-    /* 🛑 CHANGED: We use flex-start so 'margin-top: auto' works correctly below */
-    justify-content: flex-start; 
-    
+    justify-content: flex-start;
     align-items: center;
     padding: 20px 0;
     box-shadow: 4px 0 15px rgba(0,0,0,0.5);
     z-index: 10000;
-    overflow: visible; 
+    overflow-y: auto;
+    overflow-x: hidden;
     flex-shrink: 0;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.15) transparent;
 }
+.whiteboard-wrapper .whiteboard-sidebar::-webkit-scrollbar       { width: 4px; }
+.whiteboard-wrapper .whiteboard-sidebar::-webkit-scrollbar-track { background: transparent; }
+.whiteboard-wrapper .whiteboard-sidebar::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
 
-/* 🛑 REMOVED .sidebar-bottom from this list so we can style it separately */
-.sidebar-top, .sidebar-group {
+.whiteboard-wrapper .sidebar-top,
+.whiteboard-wrapper .sidebar-group {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -43,23 +62,19 @@
     position: relative;
 }
 
-/* 🛑 NEW: Specific Bottom Section Styling */
-.sidebar-bottom {
+.whiteboard-wrapper .sidebar-bottom {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 15px;
     width: 100%;
     position: relative;
-    
-    /* Pushes this section to the bottom of the bar */
-    margin-top: auto; 
-    
-    /* LIFTS the button up so it has the gap you wanted */
-    padding-bottom: 40px; 
+    margin-top: auto;
+    padding-top: 20px;
+    padding-bottom: 40px;
 }
 
-.sidebar-divider {
+.whiteboard-wrapper .sidebar-divider {
     width: 50%;
     height: 1px;
     background: #444;
@@ -67,7 +82,7 @@
 }
 
 /* --- BUTTONS --- */
-.sidebar-btn {
+.whiteboard-wrapper .sidebar-btn {
     width: 55px;
     height: 55px;
     border: none;
@@ -81,58 +96,75 @@
     flex-shrink: 0;
 }
 
-.sidebar-btn:hover { background: #333; }
-.sidebar-btn.active { background: #3b82f6; box-shadow: 0 0 12px rgba(59, 130, 246, 0.5); }
+.whiteboard-wrapper .sidebar-btn:hover { background: #333; }
+.whiteboard-wrapper .sidebar-btn.active { background: #3b82f6; box-shadow: 0 0 12px rgba(59, 130, 246, 0.5); }
 
-/* HUGE SVGS */
-.sidebar-btn svg {
+/* SVGS */
+.whiteboard-wrapper .sidebar-btn svg {
     width: 32px !important;
     height: 32px !important;
+    min-width: 32px;
+    min-height: 32px;
     stroke: #aaa;
     stroke-width: 2px;
     fill: none;
+    flex-shrink: 0;
     display: block;
 }
-.sidebar-btn:hover svg, .sidebar-btn.active svg { stroke: white; }
+.whiteboard-wrapper .sidebar-btn:hover svg,
+.whiteboard-wrapper .sidebar-btn.active svg { stroke: white; }
+/* Icons that need to render as solid fills (eraser, marker, active fill-toggle)
+   instead of the default stroke-outline style. Needs its own class + rule
+   since a plain fill="currentColor" attribute on the <svg> would otherwise
+   be overridden by the generic `.sidebar-btn svg { fill: none }` rule above. */
+.whiteboard-wrapper .sidebar-btn svg.icon-fill {
+    fill: #aaa;
+    stroke: none;
+}
+.whiteboard-wrapper .sidebar-btn:hover svg.icon-fill,
+.whiteboard-wrapper .sidebar-btn.active svg.icon-fill {
+    fill: white;
+}
 
 /* Special Buttons */
-.sidebar-btn.danger:hover { background: #450a0a; }
-.sidebar-btn.danger svg { stroke: #f87171; }
+.whiteboard-wrapper .sidebar-btn.danger:hover { background: #450a0a; }
+.whiteboard-wrapper .sidebar-btn.danger svg { stroke: #f87171; }
 
-.sidebar-btn.success:hover { background: #052e16; }
-.sidebar-btn.success svg { stroke: #4ade80; }
+.whiteboard-wrapper .sidebar-btn.success:hover { background: #052e16; }
+.whiteboard-wrapper .sidebar-btn.success svg { stroke: #4ade80; }
 
-.sidebar-btn.close-btn:hover { background: #7f1d1d; }
-.sidebar-btn.close-btn svg { stroke: #fca5a5; }
+.whiteboard-wrapper .sidebar-btn.close-btn:hover { background: #7f1d1d; }
+.whiteboard-wrapper .sidebar-btn.close-btn svg { stroke: #fca5a5; }
 
-/* Color Picker */
-.sidebar-color {
+/* --- COLOR SWATCH TRIGGER --- */
+.whiteboard-wrapper .sidebar-color-btn {
     width: 45px;
     height: 45px;
     border: 2px solid #555;
     border-radius: 8px;
     cursor: pointer;
-    background: none;
     padding: 0;
+    transition: border-color 0.15s ease, transform 0.15s ease;
 }
+.whiteboard-wrapper .sidebar-color-btn:hover { border-color: #777; transform: translateY(-1px); }
 
 /* --- SLIDER --- */
-.slider-group {
+.whiteboard-wrapper .slider-group {
     height: 140px;
     justify-content: center;
     margin-top: 10px;
 }
-.slider-container {
+.whiteboard-wrapper .slider-container {
     display: flex;
     flex-direction: column;
     align-items: center;
     width: 100%;
 }
-.slider-label {
+.whiteboard-wrapper .slider-label {
     color: #aaa; font-size: 11px; font-weight: bold; margin-bottom: 5px;
 }
 
-.vertical-range {
+.whiteboard-wrapper .vertical-range {
     transform: rotate(270deg);
     width: 100px;
     height: 20px;
@@ -141,61 +173,172 @@
     margin: 40px 0;
 }
 
-/* --- SHAPE POPOVER --- */
-.relative-group {
-    padding-right: 20px; 
-    margin-right: -20px; 
-}
-
-.relative-group:hover .shape-popover {
-    display: flex;
-}
-
-.shape-popover {
-    display: none;
-    position: absolute;
-    left: 100%; 
-    top: 0;
-    margin-left: -5px; 
-    padding-left: 20px; 
-    background: transparent; 
-    flex-direction: column;
+/* --- POPOVERS (shapes + color) ---
+   Both are position:fixed with top/left computed in JS from the trigger
+   button's getBoundingClientRect(). This means they're never clipped by
+   the sidebar's overflow (needed now that the sidebar scrolls), and they
+   always land in a sane on-screen spot regardless of window size. ---- */
+.whiteboard-wrapper .shape-popover,
+.whiteboard-wrapper .color-popover {
+    position: fixed;
     z-index: 20000;
 }
 
-.shape-popover-inner {
+.whiteboard-wrapper .shape-popover-inner,
+.whiteboard-wrapper .color-popover-inner {
     background: #252525;
     border: 1px solid #444;
-    border-radius: 8px;
-    padding: 8px;
+    border-radius: 10px;
+    padding: 10px;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    box-shadow: 4px 4px 15px rgba(0,0,0,0.5);
+    box-shadow: 4px 4px 20px rgba(0,0,0,0.55);
 }
 
-.shape-popover-inner div {
-    width: 45px; height: 45px;
-    display: flex; align-items: center; justify-content: center;
-    cursor: pointer; border-radius: 6px; font-size: 1.5rem; color: #fff;
-    background: #333;
+/* Shape grid — 4 columns, scrolls internally if the viewport is short */
+.whiteboard-wrapper .shape-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    max-height: 60vh;
+    overflow-y: auto;
+    width: 188px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.15) transparent;
 }
-.shape-popover-inner div:hover { background: #3b82f6; }
+.whiteboard-wrapper .shape-grid::-webkit-scrollbar       { width: 4px; }
+.whiteboard-wrapper .shape-grid::-webkit-scrollbar-track { background: transparent; }
+.whiteboard-wrapper .shape-grid::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
+
+.whiteboard-wrapper .shape-grid-btn {
+    width: 42px;
+    height: 42px;
+    border: none;
+    border-radius: 8px;
+    background: #303030;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s ease;
+}
+.whiteboard-wrapper .shape-grid-btn:hover { background: #3a3a3a; }
+.whiteboard-wrapper .shape-grid-btn.selected { background: #3b82f6; box-shadow: 0 0 10px rgba(59,130,246,0.5); }
+
+.whiteboard-wrapper .shape-grid-btn svg {
+    width: 22px !important;
+    height: 22px !important;
+    min-width: 22px;
+    min-height: 22px;
+    stroke: #ccc;
+    stroke-width: 1.8px;
+    fill: none;
+    flex-shrink: 0;
+    display: block;
+}
+.whiteboard-wrapper .shape-grid-btn:hover svg,
+.whiteboard-wrapper .shape-grid-btn.selected svg { stroke: white; }
+
+/* Shape preview rendered inside the toolbar trigger button itself
+   (ShapeIcon reused there) — same collision risk as .sidebar-btn svg,
+   so give it its own explicit, scoped, !important rule instead of
+   relying on inheriting the generic .sidebar-btn svg rule. */
+.whiteboard-wrapper .sidebar-btn svg.shape-icon {
+    width: 32px !important;
+    height: 32px !important;
+    min-width: 32px;
+    min-height: 32px;
+}
+
+/* --- COLOR POPOVER --- */
+.whiteboard-wrapper .color-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+}
+
+.whiteboard-wrapper .color-swatch {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 2px solid rgba(255,255,255,0.12);
+    cursor: pointer;
+    padding: 0;
+    transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.whiteboard-wrapper .color-swatch:hover { transform: scale(1.08); }
+.whiteboard-wrapper .color-swatch.selected { border-color: #3b82f6; box-shadow: 0 0 0 2px rgba(59,130,246,0.4); }
+
+.whiteboard-wrapper .color-custom-btn {
+    width: 100%;
+    padding: 7px 0;
+    border: 1px solid #444;
+    border-radius: 6px;
+    background: #303030;
+    color: #ddd;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+.whiteboard-wrapper .color-custom-btn:hover { background: #3a3a3a; color: white; }
+
+/* Native color input stays functionally present (so the OS color picker
+   still works for "Custom…") but visually hidden — triggered via ref.click() */
+.whiteboard-wrapper .color-native-hidden {
+    position: absolute;
+    width: 0;
+    height: 0;
+    padding: 0;
+    border: none;
+    opacity: 0;
+    pointer-events: none;
+}
 
 /* --- CANVAS AREA --- */
-.canvas-scroll-container {
+.whiteboard-wrapper .canvas-scroll-container {
     flex-grow: 1;
     overflow: auto;
-    display: block; 
+    display: block;
     padding: 0;
-    background: #333; 
+    background: #333;
     position: relative;
     cursor: crosshair;
 }
 
-canvas {
+.whiteboard-wrapper canvas {
     background-color: white;
     display: block;
-    box-shadow: 4px 4px 20px rgba(0,0,0,0.5); 
+    box-shadow: 4px 4px 20px rgba(0,0,0,0.5);
 }
-.eraser-mode canvas { cursor: cell; }
+.whiteboard-wrapper.eraser-mode canvas,
+.whiteboard-wrapper .eraser-mode canvas { cursor: cell; }
+
+/* --- RESPONSIVE: compress the sidebar on short viewports instead of
+   letting content get clipped or pushed off-screen. Combined with the
+   overflow-y:auto above, the sidebar now always stays usable no matter
+   how much the window is shrunk. --- */
+@media (max-height: 820px) {
+    .whiteboard-wrapper .whiteboard-sidebar { padding: 14px 0; }
+    .whiteboard-wrapper .sidebar-top,
+    .whiteboard-wrapper .sidebar-group,
+    .whiteboard-wrapper .sidebar-bottom { gap: 10px; }
+    .whiteboard-wrapper .sidebar-btn { width: 46px; height: 46px; }
+    .whiteboard-wrapper .sidebar-btn svg { width: 26px !important; height: 26px !important; min-width: 26px; min-height: 26px; }
+    .whiteboard-wrapper .sidebar-color-btn { width: 38px; height: 38px; }
+    .whiteboard-wrapper .slider-group { height: 110px; }
+    .whiteboard-wrapper .vertical-range { width: 80px; margin: 30px 0; }
+    .whiteboard-wrapper .sidebar-bottom { padding-bottom: 20px; }
+}
+
+@media (max-height: 620px) {
+    .whiteboard-wrapper .whiteboard-sidebar { padding: 10px 0; }
+    .whiteboard-wrapper .sidebar-top,
+    .whiteboard-wrapper .sidebar-group,
+    .whiteboard-wrapper .sidebar-bottom { gap: 7px; }
+    .whiteboard-wrapper .sidebar-btn { width: 40px; height: 40px; border-radius: 9px; }
+    .whiteboard-wrapper .sidebar-btn svg { width: 22px !important; height: 22px !important; min-width: 22px; min-height: 22px; }
+    .whiteboard-wrapper .slider-group { height: 90px; }
+    .whiteboard-wrapper .vertical-range { width: 65px; margin: 24px 0; }
+}

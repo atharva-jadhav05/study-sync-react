@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { Maximize2, X, Play, Pause } from 'lucide-react';
 import './YouTubePlayer.css';
 
 // --- STABILITY CONFIGURATION ---
@@ -7,8 +8,35 @@ const SYNC_LATENCY_SEC = 0.5;       // Even more conservative
 const DRIFT_THRESHOLD = 2.0;
 const REMOTE_LOCK_MS = 2000;        // Increased from 1500
 
-const YouTubePlayer = ({ socket, roomId, onClose }) => {
+// The compact width used whenever no video is loaded. Dragging the resize
+// handle still updates `size.width` (same as it always has for height), but
+// that custom width should only ever apply while a video is actually
+// showing — otherwise a size picked for watching a video sticks around
+// forever, including across Clear, and the empty popup ends up stretched
+// out. Mirrors how `size.height` already only applies when isVideoLoaded.
+const DEFAULT_WIDTH = 380;
+let iframeApi;
+
+function loadIframeApi() {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  iframeApi ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://www.youtube.com/iframe_api';
+    window.onYouTubeIframeAPIReady = () => resolve(window.YT);
+    script.onerror = () => {
+      script.remove();
+      iframeApi = undefined;
+      reject(new Error('Could not load the YouTube player.'));
+    };
+    document.head.appendChild(script);
+  });
+  return iframeApi;
+}
+
+const YouTubePlayer = ({ socket, roomId, onClose, onVideoActive }) => {
   const playerRef = useRef(null);
+  const playerHost = useRef(null);
+  const [playerError, setPlayerError] = useState(false);
   const [inputUrl, setInputUrl] = useState('');
   const [isPlayingUI, setIsPlayingUI] = useState(false);
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
@@ -20,43 +48,46 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
   const isBuffering = useRef(false);
   const lastVideoId = useRef(null); // Track current video
 
+  // --- SEEK DETECTION STATE ---
+  const lastKnownTime = useRef(0);
+  const lastCheckTimestamp = useRef(0);
+  const hasStartedPlaying = useRef(false); // true once video has actually started playing (post-load)
+
   const pauseTimer = useRef(null);
   const boxRef = useRef(null);
-  const [size, setSize] = useState({ width: 450, height: 300 });
+  const [size, setSize] = useState({ width: 380, height: 250 });
 
   const pendingSyncRef = useRef(null);
+  const playerTimers = useRef(new Set());
+  const schedule = useCallback((callback, delay) => {
+    const timers = playerTimers.current;
+    const id = setTimeout(() => {
+      timers.delete(id);
+      callback();
+    }, delay);
+    timers.add(id);
+    return id;
+  }, []);
 
-  // 1. INITIALIZE API
+  // 1b. CLICK-OUTSIDE-TO-CLOSE
+  // Any mousedown that lands outside the popup closes it — standard popover
+  // UX. Clicks inside the popup (title bar, input, buttons, the video
+  // iframe itself) are excluded via boxRef.contains(). The video iframe is
+  // cross-origin, so clicks on it never actually bubble up to this
+  // document-level listener in the first place, which is what we want:
+  // interacting with the video shouldn't close the player.
   useEffect(() => {
-    if (!window.YT) {
-      const tag = document.createElement('script');
-      tag.src = "https://www.youtube.com/iframe_api";
-      document.body.appendChild(tag);
-    }
+    if (!onClose) return;
 
-    window.onYouTubeIframeAPIReady = () => {
-      playerRef.current = new window.YT.Player('yt-player-frame', {
-        height: '100%',
-        width: '100%',
-        playerVars: {
-          autoplay: 0,
-          mute: 1,
-          controls: 1,
-          modestbranding: 1,
-          rel: 0,
-          enablejsapi: 1
-        },
-        events: {
-          onReady: onPlayerReady,
-          onStateChange: onPlayerStateChange
-        }
-      });
+    const handleClickOutside = (e) => {
+      if (boxRef.current && !boxRef.current.contains(e.target)) {
+        onClose();
+      }
     };
 
-    if (window.YT && window.YT.Player && !playerRef.current) {
-      window.onYouTubeIframeAPIReady();
-    }
-  }, []);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [onClose]);
 
   // 2. THE STRONG ENFORCER (With Buffering Guard)
   useEffect(() => {
@@ -84,22 +115,77 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
     return () => clearInterval(enforcer);
   }, [isVideoLoaded, isPlayerReady]);
 
+  // 2b. SEEK DETECTOR — catches scrubbing/forwarding/rewinding that state-change
+  // alone misses. YouTube doesn't emit a distinct "seek" event, so we detect it
+  // by comparing actual playback time to the time we'd expect based on elapsed
+  // real time. Any mismatch beyond DRIFT_THRESHOLD is treated as a local seek
+  // and broadcast to the room.
+  useEffect(() => {
+    const seekDetector = setInterval(() => {
+      if (!playerRef.current || !playerRef.current.getCurrentTime) return;
+      if (!isVideoLoaded || !isPlayerReady) return;
+
+      const now = Date.now();
+      let currentTime;
+      try {
+        currentTime = playerRef.current.getCurrentTime();
+      } catch {
+        return;
+      }
+      const elapsed = (now - lastCheckTimestamp.current) / 1000;
+
+      if (!isRemote.current && !isBuffering.current) {
+        // Where playback should be if nothing but normal play/pause happened
+        const expectedTime = shouldPlay.current
+          ? lastKnownTime.current + elapsed
+          : lastKnownTime.current;
+
+        const diff = Math.abs(currentTime - expectedTime);
+
+        if (diff > DRIFT_THRESHOLD) {
+          console.log('🎯 Local seek detected:', lastKnownTime.current.toFixed(1), '->', currentTime.toFixed(1));
+          if (pauseTimer.current) {
+            clearTimeout(pauseTimer.current);
+            pauseTimer.current = null;
+          }
+          socket.emit('video-action', {
+            roomId,
+            action: shouldPlay.current ? 'play' : 'pause',
+            time: currentTime
+          });
+        }
+      }
+
+      lastKnownTime.current = currentTime;
+      lastCheckTimestamp.current = now;
+    }, 500);
+
+    return () => clearInterval(seekDetector);
+  }, [isVideoLoaded, isPlayerReady, socket, roomId]);
+
   // Helper function to safely load video
-  const safeLoadVideo = (videoId, startTime, shouldAutoplay) => {
+  const safeLoadVideo = useCallback((videoId, startTime, shouldAutoplay) => {
     if (!playerRef.current) return;
 
     console.log('🎬 Safe load:', { videoId, startTime, shouldAutoplay });
     lastVideoId.current = videoId;
+    const player = playerRef.current;
+
+    // Reset seek-detector baseline so the load itself isn't mistaken for a seek
+    lastKnownTime.current = startTime;
+    lastCheckTimestamp.current = Date.now();
+    hasStartedPlaying.current = false;
 
     // First, stop any existing video
     try {
       playerRef.current.stopVideo();
-    } catch (e) {
+    } catch {
       console.log('Stop failed (ok if no video loaded)');
     }
 
     // Small delay to ensure stop completed
-    setTimeout(() => {
+    schedule(() => {
+      if (playerRef.current !== player || lastVideoId.current !== videoId) return;
       try {
         if (shouldAutoplay) {
           playerRef.current.loadVideoById({
@@ -107,8 +193,8 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
             startSeconds: Math.max(0, startTime)
           });
           // Force unmute and play after load
-          setTimeout(() => {
-            if (playerRef.current) {
+          schedule(() => {
+            if (playerRef.current === player && lastVideoId.current === videoId && shouldPlay.current) {
               playerRef.current.unMute();
               playerRef.current.playVideo();
             }
@@ -123,7 +209,9 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
         console.error('Load failed:', e);
       }
     }, 100);
-  };
+  }, [schedule]);
+
+  const showVideo = useEffectEvent(() => onVideoActive?.());
 
   // 3. SOCKET LISTENERS
   useEffect(() => {
@@ -138,6 +226,7 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
 
       isRemote.current = true;
       setIsVideoLoaded(true);
+      showVideo();
       shouldPlay.current = isPlaying;
       setIsPlayingUI(isPlaying);
 
@@ -152,7 +241,7 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
 
       safeLoadVideo(videoId, adjustedTime, isPlaying);
 
-      setTimeout(() => {
+      schedule(() => {
         isRemote.current = false;
         console.log('🔓 Remote lock released');
       }, REMOTE_LOCK_MS);
@@ -168,12 +257,13 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
 
       isRemote.current = true;
       setIsVideoLoaded(true);
+      showVideo();
       shouldPlay.current = true;
       setIsPlayingUI(true);
 
       safeLoadVideo(videoId, 0, true);
 
-      setTimeout(() => {
+      schedule(() => {
         isRemote.current = false;
         console.log('🔓 Remote lock released');
       }, REMOTE_LOCK_MS);
@@ -201,6 +291,10 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
           playerRef.current.seekTo(clampedTime, true);
         }
 
+        // Keep the seek-detector baseline in sync with the applied remote action
+        lastKnownTime.current = clampedTime;
+        lastCheckTimestamp.current = Date.now();
+
         if (action === 'play') {
           shouldPlay.current = true;
           setIsPlayingUI(true);
@@ -215,7 +309,7 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
         console.error('Action failed:', e);
       }
 
-      setTimeout(() => {
+      schedule(() => {
         isRemote.current = false;
         console.log('🔓 Remote lock released (action)');
       }, 800);
@@ -224,14 +318,19 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
     socket.on('video-clear', () => {
       console.log('📥 Received video-clear');
       setIsVideoLoaded(false);
+      setIsPlayingUI(false);
       setInputUrl('');
       shouldPlay.current = false;
       pendingSyncRef.current = null;
       lastVideoId.current = null;
+      lastKnownTime.current = 0;
+      lastCheckTimestamp.current = Date.now();
+      hasStartedPlaying.current = false;
+      if (pauseTimer.current) clearTimeout(pauseTimer.current);
       if (playerRef.current && playerRef.current.stopVideo) {
         try {
           playerRef.current.stopVideo();
-        } catch (e) {
+        } catch {
           console.log('Clear stop failed (ok)');
         }
       }
@@ -243,21 +342,22 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
       socket.off('video-action');
       socket.off('video-clear');
     };
-  }, [socket, isPlayerReady]);
+  }, [socket, isPlayerReady, safeLoadVideo, schedule]);
 
   // 4. HANDLERS
-  const onPlayerReady = () => {
+  const onPlayerReady = useEffectEvent(() => {
     console.log('✅ Player ready');
     setIsPlayerReady(true);
 
     // Wait a bit before processing pending sync
-    setTimeout(() => {
+    schedule(() => {
       if (pendingSyncRef.current) {
         console.log('🔄 Processing pending sync');
         const { videoId, isPlaying, seekTime } = pendingSyncRef.current;
 
         isRemote.current = true;
         setIsVideoLoaded(true);
+        showVideo();
         shouldPlay.current = isPlaying;
         setIsPlayingUI(isPlaying);
 
@@ -270,16 +370,16 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
         safeLoadVideo(videoId, adjustedTime, isPlaying);
 
         pendingSyncRef.current = null;
-        setTimeout(() => { isRemote.current = false; }, REMOTE_LOCK_MS);
+        schedule(() => { isRemote.current = false; }, REMOTE_LOCK_MS);
       } else {
         // Request state from server
         console.log('📤 Requesting video state');
         socket.emit('request-video-state', roomId);
       }
     }, 500);
-  };
+  });
 
-  const onPlayerStateChange = (event) => {
+  const onPlayerStateChange = useEffectEvent((event) => {
     const stateNames = {
       '-1': 'UNSTARTED',
       '0': 'ENDED',
@@ -292,9 +392,50 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
 
     // Handle buffering
     if (event.data === 3) {
+      const wasAlreadyBuffering = isBuffering.current;
       isBuffering.current = true;
+
+      // Buffering happens for two very different reasons: (a) the user/us just
+      // called playVideo() to resume from the same spot — no real time jump, or
+      // (b) the user dragged the scrubber to a new spot — a real time jump.
+      // Only (b) should be treated as a seek. We tell them apart by comparing
+      // the current time to the last known time; a plain resume won't have moved.
+      let currentTimeAtBuffer = null;
+      try {
+        currentTimeAtBuffer = playerRef.current.getCurrentTime();
+      } catch {
+        // ignore
+      }
+      const timeJumped =
+        currentTimeAtBuffer !== null &&
+        Math.abs(currentTimeAtBuffer - lastKnownTime.current) > DRIFT_THRESHOLD;
+
+      if (
+        hasStartedPlaying.current &&
+        !wasAlreadyBuffering &&
+        !isRemote.current &&
+        timeJumped
+      ) {
+        console.log('⏸️ Buffering with time jump (scrub) — forcing pause');
+        if (pauseTimer.current) {
+          clearTimeout(pauseTimer.current);
+          pauseTimer.current = null;
+        }
+        shouldPlay.current = false;
+        setIsPlayingUI(false);
+        try {
+          playerRef.current.pauseVideo();
+          lastKnownTime.current = currentTimeAtBuffer;
+          lastCheckTimestamp.current = Date.now();
+          console.log('📤 Emitting pause (from seek) at', currentTimeAtBuffer);
+          socket.emit('video-action', { roomId, action: 'pause', time: currentTimeAtBuffer });
+        } catch (e) {
+          console.error('Seek-pause failed:', e);
+        }
+      }
+
       // If stuck buffering for too long, try to recover
-      setTimeout(() => {
+      schedule(() => {
         if (isBuffering.current && playerRef.current) {
           console.log('⚠️ Buffering timeout, attempting recovery');
           try {
@@ -321,6 +462,8 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
 
     // Playing
     if (event.data === 1) {
+      hasStartedPlaying.current = true;
+
       if (pauseTimer.current) {
         clearTimeout(pauseTimer.current);
         pauseTimer.current = null;
@@ -353,7 +496,36 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
       shouldPlay.current = false;
       setIsPlayingUI(false);
     }
-  };
+  });
+
+  useEffect(() => {
+    const host = playerHost.current;
+    const timers = playerTimers.current;
+    let disposed = false;
+    loadIframeApi().then(YT => {
+      if (disposed) return;
+      const target = document.createElement('div');
+      host.appendChild(target);
+      playerRef.current = new YT.Player(target, {
+        height: '100%',
+        width: '100%',
+        playerVars: { autoplay: 0, mute: 1, controls: 1, rel: 0, origin: window.location.origin },
+        events: {
+          onReady: () => { if (!disposed) onPlayerReady(); },
+          onStateChange: (event) => { if (!disposed) onPlayerStateChange(event); },
+        },
+      });
+    }).catch(() => { if (!disposed) setPlayerError(true); });
+    return () => {
+      disposed = true;
+      clearTimeout(pauseTimer.current);
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      playerRef.current?.destroy();
+      playerRef.current = null;
+      host.replaceChildren();
+    };
+  }, []);
 
   // --- CONTROLS ---
   const toggleMasterPlay = () => {
@@ -367,6 +539,9 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
 
     const time = playerRef.current.getCurrentTime();
     console.log('📤 Manual toggle:', newStatus ? 'play' : 'pause', 'at', time);
+
+    lastKnownTime.current = time;
+    lastCheckTimestamp.current = Date.now();
 
     if (newStatus) {
       playerRef.current.unMute();
@@ -384,6 +559,7 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
     if (id) {
       console.log('📤 Loading video:', id);
       setIsVideoLoaded(true);
+      onVideoActive?.();
       socket.emit('video-load', { roomId, videoId: id });
     } else {
       alert('Invalid YouTube URL');
@@ -393,14 +569,19 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
   const handleClearBtn = () => {
     console.log('📤 Clearing video');
     setIsVideoLoaded(false);
+    setIsPlayingUI(false);
     setInputUrl('');
     shouldPlay.current = false;
     pendingSyncRef.current = null;
     lastVideoId.current = null;
+    lastKnownTime.current = 0;
+    lastCheckTimestamp.current = Date.now();
+    hasStartedPlaying.current = false;
+    if (pauseTimer.current) clearTimeout(pauseTimer.current);
     if (playerRef.current) {
       try {
         playerRef.current.stopVideo();
-      } catch (e) {
+      } catch {
         console.log('Clear stop failed (ok)');
       }
     }
@@ -429,20 +610,26 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
   };
 
   return (
-    <div className="youtube-box" ref={boxRef} style={{ width: size.width, height: isVideoLoaded ? size.height : 'auto' }}>
+    <div className="youtube-box" ref={boxRef} style={{ width: isVideoLoaded ? size.width : DEFAULT_WIDTH, height: isVideoLoaded ? size.height : 'auto' }}>
       <div className="resize-handle" onMouseDown={handleMouseDown}>
-        <span>📐</span>
-        {onClose && (
-          <button
-            onClick={(e) => { e.stopPropagation(); onClose(); }}
-            className="yt-close-btn"
-            title="Close Popup"
-          >
-            ✕
-          </button>
-        )}
+        <span className="yt-title">YouTube</span>
+        <div className="yt-header-actions">
+          <span className="yt-resize-affordance" title="Drag to resize">
+            <Maximize2 size={13} />
+          </span>
+          {onClose && (
+            <button
+              onClick={(e) => { e.stopPropagation(); onClose(); }}
+              className="yt-close-btn"
+              title="Close Popup"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
       </div>
 
+      {playerError && <p role="status">YouTube could not load. Reload the room to try again.</p>}
       <div className="yt-controls">
         <input
           value={inputUrl}
@@ -459,19 +646,20 @@ const YouTubePlayer = ({ socket, roomId, onClose }) => {
           <>
             <button
               onClick={toggleMasterPlay}
-              style={{ backgroundColor: isPlayingUI ? '#444' : '#28a745', minWidth: '40px' }}
+              className={`yt-play-btn ${isPlayingUI ? 'is-playing' : ''}`}
+              title={isPlayingUI ? 'Pause' : 'Play'}
             >
-              {isPlayingUI ? '⏸' : '▶'}
+              {isPlayingUI ? <Pause size={14} /> : <Play size={14} />}
             </button>
-            <button onClick={handleClearBtn} style={{ backgroundColor: '#dc3545' }}>Clear</button>
+            <button onClick={handleClearBtn} className="yt-clear-btn">Clear</button>
           </>
         ) : (
-          <button onClick={handleLoadBtn}>Load</button>
+          <button onClick={handleLoadBtn} className="yt-load-btn">Load</button>
         )}
       </div>
 
       <div className="player-wrapper" style={{ display: isVideoLoaded ? 'block' : 'none', flexGrow: 1 }}>
-        <div id="yt-player-frame"></div>
+        <div id="yt-player-frame" ref={playerHost} />
       </div>
     </div>
   );

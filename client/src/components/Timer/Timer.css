@@ -1,460 +1,386 @@
-/* Timer Widget - Compact & Professional */
+/* Digital Numbers: a genuine 7-segment/LCD-style digit font, matching the
+   reference LED-clock look — used for both the pill's small time and the
+   big countdown in the panel. */
+@import url('https://fonts.googleapis.com/css2?family=Digital+Numbers&display=swap');
+
+/* ========================================= */
+/* TIMER WIDGET — Pomodoro-style, synced      */
+/* Same dark system as the rest of the app:   */
+/* #0a0b0d/#0d0e11/#111214 surfaces, #3b82f6  */
+/* accent (focus) + #38bdf8 sky-blue accent (break, pause, and any other */
+/* secondary state) — kept in the same blue family as the rest of the   */
+/* app instead of a contrasting hue.                                    */
+/*                                            */
+/* Icon <svg> sizing uses !important +        */
+/* explicit min-width/height throughout —     */
+/* this codebase has repeatedly hit cases     */
+/* where an unscoped global rule silently     */
+/* shrinks icon buttons (Whiteboard,          */
+/* YouTubePlayer, ChatBox), so every icon     */
+/* here defends itself the same way.          */
+/* ========================================= */
+
+/* --- COLLAPSED PILL WIDGET ---
+   position:relative (not fixed) on purpose — this sits inside App.jsx's
+   .top-bar flex row next to TodoList. It used to be position:fixed,
+   pinned to the viewport corner, which pulled it out of that flex flow
+   entirely; TodoList would then slide into the space Timer vacated and
+   end up sitting directly underneath Timer's higher z-index pill. The
+   dropdown panel below no longer assumes a fixed corner either — its
+   position is computed in Timer.jsx from this widget's actual
+   getBoundingClientRect(), so it stays correctly anchored wherever the
+   flex layout actually places this widget. */
 .timer-widget {
-  position: fixed;
-  top: 1px;
-  left: 1px;
-  padding: 8px 16px;
-  font-size: 15px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.85);
-  background: rgba(27, 38, 56, 0.5);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  position: relative;
+  /* Now a normal flex child of .top-bar (see note above) — pin it to its
+     own content size so it can't get stretched wide by any flex-grow or
+     width rule the parent applies to its children generally. */
+  flex: 0 0 auto;
+  align-self: center;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 9px;
   border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   cursor: pointer;
-  transition: all 0.3s ease;
-  box-shadow: 
-    0 4px 20px 0 rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.1);
-  font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
-  letter-spacing: 2px;
-  z-index: 999;
-  min-width: 90px;
-  max-width: 110px;
-  text-align: center;
+  user-select: none;
+  transition: all 0.15s ease;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.05);
 }
 
 .timer-widget:hover {
-  background: rgba(27, 38, 56, 0.65);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: rgba(255, 255, 255, 0.95);
-  transform: translateY(-1px);
-  box-shadow: 
-    0 6px 28px 0 rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
-/* Modal Overlay - Transparent */
+.timer-time {
+  font-family: 'Digital Numbers', 'SF Mono', 'Monaco', 'Consolas', monospace;
+  font-size: 15px;
+  font-weight: 400;
+  color: #e5e7eb;
+  letter-spacing: 1.5px;
+}
+
+.timer-ring {
+  flex-shrink: 0;
+  margin-left: 2px;
+  transform: rotate(0deg); /* the inner circle handles the -90° start-at-top rotation */
+}
+
+.timer-ring-track {
+  stroke: rgba(255, 255, 255, 0.14);
+}
+
+.timer-ring-progress {
+  stroke: #4b5563;
+  transition: stroke-dashoffset 1s linear, stroke 0.3s ease;
+}
+
+.timer-widget.is-running .timer-ring-progress {
+  stroke: #3b82f6;
+}
+
+.timer-widget.is-running.break-mode .timer-ring-progress {
+  stroke: #38bdf8;
+}
+
+.timer-widget.focus-mode {
+  background: rgba(59, 130, 246, 0.08);
+  border-color: rgba(59, 130, 246, 0.25);
+}
+.timer-widget.focus-mode .timer-time { color: #93c5fd; }
+
+.timer-widget.break-mode {
+  background: rgba(56, 189, 248, 0.08);
+  border-color: rgba(56, 189, 248, 0.25);
+}
+.timer-widget.break-mode .timer-time { color: #7dd3fc; }
+
+.modal-content:has(.timer-tab.active:nth-child(2)) .timer-display {
+  text-shadow: 0 0 14px rgba(56, 189, 248, 0.4);
+}
+.modal-content:has(.timer-tab.active:nth-child(2)) .timer-display.editable:hover {
+  background: rgba(56, 189, 248, 0.1);
+  color: #7dd3fc;
+}
+
+/* --- MODAL OVERLAY (transparent, just for outside-click) --- */
 .modal-overlay {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: 0;
   background: transparent;
   z-index: 998;
 }
 
-/* Modal Content - Professional Glassmorphism */
+/* --- DROPDOWN PANEL ---
+   top/left are set inline from Timer.jsx (computed via
+   getBoundingClientRect on the widget) rather than hardcoded here, since
+   the widget's position now depends on where the flex layout places it. */
 .modal-content {
   position: fixed;
-  top: 61px;
-  left: 50px;
-  background: rgba(30, 41, 59, 0.88);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  width: 264px;
+  max-width: calc(100vw - 32px);
+  background: #111214;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 14px;
-  padding: 18px;
-  width: 220px;
-  max-width: calc(100vw - 70px);
-  box-shadow: 
+  padding: 16px;
+  box-sizing: border-box;
+  box-shadow:
     0 24px 48px -12px rgba(0, 0, 0, 0.6),
     0 8px 16px -8px rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px 0 0 rgba(0, 0, 0, 0.1);
-  animation: dropDown 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+  animation: dropDown 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   z-index: 1001;
 }
 
-/* Dropdown arrow pointer - More refined */
-.modal-content::before {
-  content: '';
-  position: absolute;
-  top: -7px;
-  left: 20px;
-  width: 14px;
-  height: 14px;
-  background: rgba(30, 41, 59, 0.88);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border-left: 1px solid rgba(255, 255, 255, 0.15);
-  border-top: 1px solid rgba(255, 255, 255, 0.15);
-  transform: rotate(45deg);
-  z-index: -1;
-}
-
 @keyframes dropDown {
-  from {
-    opacity: 0;
-    transform: translateY(-10px) scale(0.95);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+  from { opacity: 0; transform: translateY(-8px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-.modal-content h2 {
-  margin: 0 0 14px 0;
-  color: rgba(255, 255, 255, 0.95);
-  font-size: 15px;
+/* --- FOCUS / BREAK TABS --- */
+.timer-tabs {
+  display: flex;
+  gap: 3px;
+  background: #0a0b0d;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+  padding: 3px;
+  margin-bottom: 16px;
+}
+
+.timer-tab {
+  flex: 1;
+  padding: 7px 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #8a8d93;
+  font-size: 12px;
   font-weight: 600;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  letter-spacing: -0.2px;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
 
-.modal-content label {
+.timer-tab.active {
+  background: #1c1d21;
+  color: #f2f3f5;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.timer-tab:not(.active):hover:not(:disabled) { color: #c7c9cf; }
+.timer-tab:disabled { cursor: default; }
+
+/* --- BIG DIGITAL DISPLAY + STEPPERS --- */
+.timer-display-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.timer-display {
+  font-family: 'Digital Numbers', 'SF Mono', 'Monaco', 'Consolas', monospace;
+  font-size: 42px;
+  font-weight: 400;
+  color: #f2f3f5;
+  letter-spacing: 2px;
+  line-height: 1;
+  border-radius: 8px;
+  padding: 2px 8px;
+  text-shadow: 0 0 14px rgba(59, 130, 246, 0.35);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.timer-display.editable { cursor: pointer; }
+.timer-display.editable:hover {
+  background: rgba(59, 130, 246, 0.1);
+  color: #60a5fa;
+}
+
+.timer-edit-input {
+  font-family: 'Digital Numbers', 'SF Mono', 'Monaco', 'Consolas', monospace;
+  font-size: 42px;
+  font-weight: 400;
+  color: #60a5fa;
+  letter-spacing: 2px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid #3b82f6;
+  outline: none;
+  width: 120px;
+  text-align: center;
+}
+
+.timer-steppers {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin-bottom: 12px;
-  color: rgba(255, 255, 255, 0.75);
-  font-size: 10px;
-  font-weight: 600;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
+  gap: 2px;
 }
 
-.modal-content input[type="number"] {
-  padding: 8px 12px;
+.timer-stepper-btn {
+  width: 22px;
+  height: 18px;
+  min-width: 22px;
+  min-height: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  color: rgba(255, 255, 255, 0.95);
-  font-size: 14px;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  transition: all 0.2s ease;
-  outline: none;
-  width: 100%;
-  box-sizing: border-box;
-  height: 36px;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.1);
-}
-
-.modal-content input[type="number"]:focus {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(99, 179, 237, 0.5);
-  box-shadow: 
-    0 0 0 3px rgba(99, 179, 237, 0.12),
-    inset 0 1px 2px rgba(0, 0, 0, 0.1);
-}
-
-.modal-content input[type="number"]:hover {
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-}
-
-.modal-content input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
+  border-radius: 5px;
+  color: #aaa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  accent-color: #63b3ed;
-  margin-right: 2px;
+  padding: 0;
+  box-sizing: border-box;
+  transition: all 0.15s ease;
+}
+.timer-stepper-btn:hover { background: #3b82f6; border-color: #3b82f6; color: white; }
+.timer-stepper-btn svg {
+  width: 13px !important;
+  height: 13px !important;
+  min-width: 13px;
+  min-height: 13px;
+  stroke: currentColor !important;
+  fill: none !important;
   flex-shrink: 0;
 }
 
-/* Checkbox label styling */
-.modal-content label:has(input[type="checkbox"]) {
-  flex-direction: row;
+.timer-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 0 0 14px;
+}
+
+/* --- LOOP TOGGLE --- */
+.timer-loop-toggle {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  text-transform: none;
-  letter-spacing: 0.2px;
-}
-
-/* Timer Controls (for running timer) */
-.timer-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 6px;
-}
-
-.timer-controls button {
+  justify-content: center;
+  gap: 6px;
   width: 100%;
-  padding: 10px 14px;
-  border: none;
+  padding: 7px 0;
+  margin-bottom: 12px;
   border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: #8a8d93;
   font-size: 11px;
   font-weight: 600;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   cursor: pointer;
-  transition: all 0.2s ease;
-  outline: none;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  height: 36px;
+  box-sizing: border-box;
+  transition: all 0.15s ease;
+}
+.timer-loop-toggle.active {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #60a5fa;
+}
+.timer-loop-toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+.timer-loop-toggle svg {
+  width: 12px !important;
+  height: 12px !important;
+  min-width: 12px;
+  min-height: 12px;
+  stroke: currentColor !important;
+  fill: none !important;
+  flex-shrink: 0;
 }
 
-/* Pause Button */
-.btn-pause {
-  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-  color: #fff;
-  box-shadow: 
-    0 4px 14px 0 rgba(245, 158, 11, 0.3),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.25);
-}
-
-.btn-pause:hover {
-  transform: translateY(-1px);
-  box-shadow: 
-    0 6px 18px 0 rgba(245, 158, 11, 0.4),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.25);
-}
-
-.btn-pause:active {
-  transform: translateY(0);
-  box-shadow: 
-    0 2px 8px 0 rgba(245, 158, 11, 0.35),
-    inset 0 1px 3px 0 rgba(0, 0, 0, 0.2);
-}
-
-/* Resume Button */
-.btn-resume {
-  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-  color: #fff;
-  box-shadow: 
-    0 4px 14px 0 rgba(16, 185, 129, 0.3),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.25);
-}
-
-.btn-resume:hover {
-  transform: translateY(-1px);
-  box-shadow: 
-    0 6px 18px 0 rgba(16, 185, 129, 0.4),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.25);
-}
-
-.btn-resume:active {
-  transform: translateY(0);
-  box-shadow: 
-    0 2px 8px 0 rgba(16, 185, 129, 0.35),
-    inset 0 1px 3px 0 rgba(0, 0, 0, 0.2);
-}
-
-/* Reset Button */
-.btn-reset {
-  background: rgba(239, 68, 68, 0.15);
-  color: rgba(239, 68, 68, 0.95);
-  border: 1px solid rgba(239, 68, 68, 0.3);
-  box-shadow: 
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
-    0 2px 8px 0 rgba(239, 68, 68, 0.15);
-}
-
-.btn-reset:hover {
-  background: rgba(239, 68, 68, 0.25);
-  border: 1px solid rgba(239, 68, 68, 0.4);
-  transform: translateY(-1px);
-}
-
-.btn-reset:active {
-  background: rgba(239, 68, 68, 0.2);
-  transform: translateY(0);
-  box-shadow: inset 0 1px 3px 0 rgba(0, 0, 0, 0.15);
-}
-
-/* Modal Actions - Horizontal */
-.modal-actions {
+/* --- ACTION BUTTONS --- */
+.timer-actions {
   display: flex;
   gap: 8px;
-  margin-top: 14px;
+  margin-bottom: 14px;
 }
 
-.modal-actions button {
+.timer-actions button {
   flex: 1;
-  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 0;
   border: none;
-  border-radius: 8px;
-  font-size: 11px;
-  font-weight: 600;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 700;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  outline: none;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
-  white-space: nowrap;
-  height: 36px;
+  letter-spacing: 0.4px;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: all 0.15s ease;
+}
+
+.timer-actions button svg {
+  width: 13px !important;
+  height: 13px !important;
+  min-width: 13px;
+  min-height: 13px;
+  stroke: currentColor !important;
+  fill: none !important;
+  flex-shrink: 0;
 }
 
 .btn-start {
-  background: linear-gradient(135deg, #63b3ed 0%, #4299e1 100%);
+  background: #3b82f6;
   color: #fff;
-  box-shadow: 
-    0 4px 14px 0 rgba(99, 179, 237, 0.3),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.25);
+  box-shadow: 0 4px 14px 0 rgba(59, 130, 246, 0.35), inset 0 1px 0 0 rgba(255, 255, 255, 0.2);
 }
+.btn-start:hover { background: #2f6fe0; transform: translateY(-1px); }
+.btn-start:active { transform: translateY(0); }
 
-.btn-start:hover {
-  transform: translateY(-1px);
-  box-shadow: 
-    0 6px 18px 0 rgba(99, 179, 237, 0.4),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.25);
+.btn-pause {
+  background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 100%);
+  color: #fff;
+  box-shadow: 0 4px 14px 0 rgba(56, 189, 248, 0.3), inset 0 1px 0 0 rgba(255, 255, 255, 0.2);
 }
+.btn-pause:hover { transform: translateY(-1px); }
 
-.btn-start:active {
-  transform: translateY(0);
-  box-shadow: 
-    0 2px 8px 0 rgba(99, 179, 237, 0.35),
-    inset 0 1px 3px 0 rgba(0, 0, 0, 0.2);
+.btn-resume {
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+  color: #fff;
+  box-shadow: 0 4px 14px 0 rgba(16, 185, 129, 0.3), inset 0 1px 0 0 rgba(255, 255, 255, 0.2);
 }
+.btn-resume:hover { transform: translateY(-1px); }
 
-.btn-cancel {
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
-    0 2px 8px 0 rgba(0, 0, 0, 0.1);
+.btn-reset {
+  background: rgba(220, 38, 38, 0.14);
+  color: #f87171;
+  border: 1px solid rgba(220, 38, 38, 0.3);
 }
+.btn-reset:hover { background: rgba(220, 38, 38, 0.22); transform: translateY(-1px); }
 
-.btn-cancel:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: rgba(255, 255, 255, 0.95);
-  transform: translateY(-1px);
-}
-
-.btn-cancel:active {
-  background: rgba(255, 255, 255, 0.05);
-  transform: translateY(0);
-  box-shadow: inset 0 1px 3px 0 rgba(0, 0, 0, 0.15);
-}
-
-/* Remove number input spinners */
-input[type="number"]::-webkit-inner-spin-button,
-input[type="number"]::-webkit-outer-spin-button {
+/* Remove number input spinners (used by the inline edit input) */
+.timer-edit-input::-webkit-inner-spin-button,
+.timer-edit-input::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
+.timer-edit-input { -moz-appearance: textfield; }
 
-input[type="number"] {
-  -moz-appearance: textfield;
-}
-
-/* ===== RESPONSIVE BREAKPOINTS ===== */
-
-/* Tablets and small laptops (768px - 1024px) */
-@media (max-width: 1024px) {
-  .timer-widget {
-    font-size: 14px;
-    padding: 8px 14px;
-    min-width: 85px;
-    max-width: 105px;
-  }
-  
-  .modal-content {
-    width: 210px;
-    padding: 16px;
-  }
-}
-
-/* Mobile landscape and small tablets (481px - 768px) */
-@media (max-width: 768px) {
-  .timer-widget {
-    top: 12px;
-    left: 12px;
-    font-size: 13px;
-    padding: 7px 13px;
-    letter-spacing: 1.5px;
-    min-width: 80px;
-    max-width: 100px;
-  }
-  
-  .modal-content {
-    top: 50px;
-    left: 42px;
-    width: 200px;
-    padding: 15px;
-  }
-  
-  .modal-content::before {
-    left: 16px;
-  }
-}
-
-/* Mobile portrait (320px - 480px) */
-@media (max-width: 480px) {
-  .timer-widget {
-    top: 10px;
-    left: 10px;
-    font-size: 12px;
-    padding: 6px 12px;
-    min-width: 75px;
-    max-width: 95px;
-  }
-  
-  .modal-content {
-    top: 45px;
-    left: 10px;
-    width: calc(100vw - 20px);
-    max-width: 260px;
-    padding: 16px;
-  }
-  
-  .modal-actions {
-    flex-direction: column;
-    gap: 8px;
-  }
-  
-  .modal-actions button {
-    width: 100%;
-  }
-}
-
-/* Touch device optimizations */
-@media (hover: none) and (pointer: coarse) {
-  .modal-content input[type="number"],
-  .modal-actions button,
-  .timer-controls button {
-    min-height: 40px;
-  }
-  
-  .timer-widget:hover {
-    transform: none;
-  }
-  
-  .btn-start:hover,
-  .btn-cancel:hover,
-  .btn-pause:hover,
-  .btn-resume:hover,
-  .btn-reset:hover {
-    transform: none;
-  }
-}
-/* make sure the button is a positioning anchor */
-.timer-widget {
-  position: relative;
-}
-
-/* toast is now COMPLETELY OUT OF LAYOUT */
+/* --- PHASE-COMPLETE TOAST --- */
 .phase-toast {
   position: absolute;
   top: 0;
   left: 100%;
-
   height: 100%;
   padding: 0 16px;
-
   display: flex;
   align-items: center;
-
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #fff;
-
-
-  border-radius: 0 4px 4px 0;
+  border-radius: 0 999px 999px 0;
   white-space: nowrap;
   pointer-events: none;
-
   z-index: 9999;
-
   animation: toastOut 3s ease forwards;
 }
 
@@ -470,28 +396,34 @@ input[type="number"] {
 .phase-toast.break {
   background: linear-gradient(
     90deg,
-    rgba(249, 115, 22, 0.95) 0%,
-    rgba(249, 115, 22, 0.8) 45%,
-    rgba(249, 115, 22, 0.35) 75%,
-    rgba(249, 115, 22, 0.0) 100%
+    rgba(56, 189, 248, 0.95) 0%,
+    rgba(56, 189, 248, 0.8) 45%,
+    rgba(56, 189, 248, 0.35) 75%,
+    rgba(56, 189, 248, 0.0) 100%
   );
 }
 
-
 @keyframes toastOut {
-  0% {
-    opacity: 0;
-    transform: translateX(-8px);
-  }
-  15% {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  85% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-    transform: translateX(8px);
-  }
+  0%   { opacity: 0; transform: translateX(-8px); }
+  15%  { opacity: 1; transform: translateX(0); }
+  85%  { opacity: 1; }
+  100% { opacity: 0; transform: translateX(8px); }
+}
+
+/* ===== RESPONSIVE BREAKPOINTS ===== */
+
+@media (max-width: 768px) {
+  .modal-content { width: 240px; padding: 14px; }
+  .timer-display { font-size: 34px; }
+  .timer-edit-input { font-size: 34px; width: 100px; }
+}
+
+@media (max-width: 480px) {
+  .modal-content { width: calc(100vw - 24px); max-width: 260px; }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .timer-actions button,
+  .timer-loop-toggle { min-height: 40px; }
+  .timer-widget:hover { transform: none; }
 }

@@ -1,0 +1,129 @@
+/* One-time "share this room" popup — a centered overlay, not part of any
+   flex layout, so it can never disturb Timer/TodoList positioning again. */
+
+.room-intro-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999999;
+  animation: roomIntroFade 0.18s ease;
+}
+
+@keyframes roomIntroFade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+.room-intro-modal {
+  position: relative;
+  width: 360px;
+  max-width: calc(100vw - 40px);
+  background: #111214;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 24px;
+  box-sizing: border-box;
+  box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+  animation: roomIntroPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes roomIntroPop {
+  from { opacity: 0; transform: translateY(-8px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.room-intro-modal h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f2f3f5;
+  letter-spacing: -0.2px;
+}
+
+.room-intro-modal p {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  color: #8a8d93;
+}
+
+.room-intro-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #1c1d21;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 8px 8px 8px 12px;
+}
+
+.room-intro-link-text {
+  flex: 1;
+  min-width: 0;
+  font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+  font-size: 12px;
+  color: #dbdee1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-intro-copy-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: none;
+  background: #3b82f6;
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+.room-intro-copy-btn:hover { background: #2f6fe0; }
+.room-intro-copy-btn.copied { background: #22c55e; }
+
+.room-intro-copy-btn svg {
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px;
+  min-height: 14px;
+  stroke: currentColor !important;
+  fill: none !important;
+  flex-shrink: 0;
+}
+
+.room-intro-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #aaa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: all 0.15s ease;
+}
+.room-intro-close:hover { background: #dc2626; border-color: #dc2626; color: white; }
+
+.room-intro-close svg {
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px;
+  min-height: 14px;
+  stroke: currentColor !important;
+  fill: none !important;
+}

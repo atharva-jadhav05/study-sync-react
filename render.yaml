@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: study-sync
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm ci --prefix client --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false

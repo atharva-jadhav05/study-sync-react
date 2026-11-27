@@ -1,381 +1,251 @@
-// LandingPage.jsx
-import { useState, useEffect, useRef } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Mic, 
-  MicOff, 
-  Video, 
-  VideoOff,
-  Sparkles,
-  ArrowRight,
-  Loader2
-} from 'lucide-react';
+import { ArrowRight, Loader2, Mic, MicOff, Plus, Sparkles, Video, VideoOff } from 'lucide-react';
 import './LandingPage.css';
 
 const LandingPage = () => {
   const navigate = useNavigate();
   const videoRef = useRef(null);
-  
-  // State for Inputs
+  const media = useRef({});
+  const lifetime = useRef(null);
   const [userName, setUserName] = useState('');
   const [joinId, setJoinId] = useState('');
   const [isCreating, setIsCreating] = useState(false);
-
-  // State for Media
-  const [stream, setStream] = useState(null);
-  const [isMicOn, setIsMicOn] = useState(true);
-  const [isCamOn, setIsCamOn] = useState(true);
+  const [camera, setCamera] = useState(null);
+  const [mic, setMic] = useState(null);
+  const [pendingDevice, setPendingDevice] = useState(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const [mediaError, setMediaError] = useState('');
+  const [roomError, setRoomError] = useState('');
 
-  // Toast notification state
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
-
-  // Show toast notification
-  const showToast = (message, type = 'success') => {
-    setToast({ show: true, message, type });
-    setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
-  };
-
-  // Get User Media on Mount
   useEffect(() => {
-    const startCamera = async () => {
-      try {
-        const userStream = await navigator.mediaDevices.getUserMedia({ 
-          video: true, 
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          }
-        });
-        
-        setStream(userStream);
-        
-        if (videoRef.current) {
-          videoRef.current.srcObject = userStream;
-        }
-        
-        setIsLoading(false);
-      } catch (err) {
-        console.error("Error accessing media:", err);
-        showToast("Camera access denied. Please allow camera permissions.", "error");
-        setIsLoading(false);
-      }
-    };
-
-    startCamera();
-
+    const controller = new AbortController();
+    const streams = media.current;
+    lifetime.current = controller;
     return () => {
-      if (stream) {
+      controller.abort();
+      for (const stream of Object.values(streams)) {
         stream.getTracks().forEach(track => track.stop());
       }
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Audio level detection for speaking indicator
   useEffect(() => {
-    if (!stream || !isMicOn) {
-      setIsSpeaking(false);
-      return;
-    }
-    
-    const audioContext = new AudioContext();
-    const audioSource = audioContext.createMediaStreamSource(stream);
-    const analyser = audioContext.createAnalyser();
+    videoRef.current.srcObject = camera;
+  }, [camera]);
+
+  useEffect(() => {
+    if (!mic || !window.AudioContext) return;
+
+    const context = new AudioContext();
+    const source = context.createMediaStreamSource(mic);
+    const analyser = context.createAnalyser();
     analyser.fftSize = 256;
-    audioSource.connect(analyser);
-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
-    
-    const checkAudioLevel = () => {
-      analyser.getByteFrequencyData(dataArray);
-      const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
-      setIsSpeaking(average > 30);
-    };
-    
-    const interval = setInterval(checkAudioLevel, 100);
-    
+    source.connect(analyser);
+    const samples = new Uint8Array(analyser.frequencyBinCount);
+    const interval = setInterval(() => {
+      analyser.getByteFrequencyData(samples);
+      setIsSpeaking(samples.reduce((sum, sample) => sum + sample, 0) / samples.length > 30);
+    }, 100);
+
     return () => {
       clearInterval(interval);
-      audioContext.close();
+      source.disconnect();
+      void context.close();
     };
-  }, [stream, isMicOn]);
+  }, [mic]);
 
-  // Handle mic state changes
-  useEffect(() => {
-    if (stream) {
-      const audioTracks = stream.getAudioTracks();
-      audioTracks.forEach(track => {
-        track.enabled = isMicOn;
-      });
+  const toggleDevice = async (device) => {
+    const updateStream = device === 'video' ? setCamera : setMic;
+    setMediaError('');
+
+    if (media.current[device]) {
+      media.current[device].getTracks().forEach(track => track.stop());
+      delete media.current[device];
+      updateStream(null);
+      if (device === 'audio') setIsSpeaking(false);
+      return;
     }
-  }, [isMicOn, stream]);
 
-  // Toggle Functions
-  const toggleMic = () => {
-    setIsMicOn(!isMicOn);
-  };
-
-  const toggleCam = async () => {
-    if (!isCamOn) {
-      try {
-        const newStream = await navigator.mediaDevices.getUserMedia({ 
-          video: true, 
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          }
-        });
-        
-        if (stream) {
-          stream.getTracks().forEach(track => track.stop());
-        }
-        
-        setStream(newStream);
-        
-        if (videoRef.current) {
-          videoRef.current.srcObject = newStream;
-        }
-        
-        // Reapply mic state
-        newStream.getAudioTracks().forEach(track => {
-          track.enabled = isMicOn;
-        });
-        
-        setIsCamOn(true);
-      } catch (err) {
-        console.error("Error starting camera:", err);
-        showToast("Failed to start camera", "error");
+    const { signal } = lifetime.current;
+    setPendingDevice(device);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ [device]: true });
+      if (signal.aborted) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
       }
-    } else {
-      if (stream) {
-        stream.getVideoTracks().forEach(track => {
-          track.stop();
-        });
-        setIsCamOn(false);
+      media.current[device] = stream;
+      updateStream(stream);
+    } catch {
+      if (!signal.aborted) {
+        const label = device === 'video' ? 'camera' : 'microphone';
+        setMediaError(`Couldn’t start your ${label}. You can still enter a room.`);
       }
+    } finally {
+      if (!signal.aborted) setPendingDevice(null);
     }
   };
 
-  // Stop camera before navigating
-  const stopLandingPageCamera = () => {
-    if (stream) {
-      stream.getTracks().forEach(track => {
-        track.stop();
-      });
-      setStream(null);
-      if (videoRef.current) {
-        videoRef.current.srcObject = null;
-      }
+  const enterRoom = (roomId, isCreator) => {
+    const userLabel = userName.trim() || `Guest_${Math.floor(Math.random() * 1000)}`;
+    const hasLiveTrack = (device) =>
+      media.current[device]?.getTracks().some(track => track.readyState === 'live') ?? false;
+    const state = {
+      initialMic: hasLiveTrack('audio'),
+      initialCam: hasLiveTrack('video'),
+      userName: userLabel,
+      isCreator,
+    };
+    for (const stream of Object.values(media.current)) {
+      stream.getTracks().forEach(track => track.stop());
     }
+    navigate(`/room/${encodeURIComponent(roomId)}`, { state });
   };
 
-  // Create room handler
   const handleCreate = async () => {
-    const finalName = userName.trim() || `Guest_${Math.floor(Math.random() * 1000)}`;
-    
+    const { signal } = lifetime.current;
+    setRoomError('');
     setIsCreating(true);
     try {
-      const response = await fetch('http://localhost:3000/api/create-room');
-      const data = await response.json();
-      
-      showToast("Room created successfully!");
-      
-      stopLandingPageCamera();
-      
-      navigate(`/room/${data.roomId}`, { 
-        state: { 
-          dailyUrl: data.dailyUrl,
-          initialMic: isMicOn,
-          initialCam: isCamOn,
-          userName: finalName
-        } 
-      });
-    } catch (error) {
-      console.error("Failed:", error);
-      showToast("Failed to create room. Please try again.", "error");
+      const response = await fetch('/api/create-room', { signal });
+      if (!response.ok) throw new Error('Room creation failed');
+      const { roomId } = await response.json();
+      if (typeof roomId !== 'string' || !roomId.trim()) throw new Error('Missing room ID');
+      enterRoom(roomId, true);
+    } catch {
+      if (!signal.aborted) setRoomError('Couldn’t create a room. Try again.');
     } finally {
-      setIsCreating(false);
+      if (!signal.aborted) setIsCreating(false);
     }
   };
 
-  // Join room handler
-  const handleJoin = () => {
-    if (joinId.trim()) {
-      const finalName = userName.trim() || `Guest_${Math.floor(Math.random() * 1000)}`;
-      
-      showToast("Joining room...");
-      stopLandingPageCamera();
-      
-      navigate(`/room/${joinId}`, {
-        state: { 
-          initialMic: isMicOn,
-          initialCam: isCamOn,
-          userName: finalName
-        } 
-      });
-    } else {
-      showToast("Please enter a room ID", "error");
+  const handleJoin = (event) => {
+    event.preventDefault();
+    const roomId = joinId.trim();
+    if (isCreating || !roomId) return;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) {
+      setRoomError('Use a room code with letters, numbers, hyphens or underscores.');
+      return;
     }
+    enterRoom(roomId, false);
   };
 
-  // Handle Enter key press
-  const handleKeyPress = (e) => {
-    if (e.key === 'Enter') {
-      handleJoin();
-    }
-  };
+  const previewName = userName.trim() || 'You';
+  const initials = Array.from(previewName)[0].toUpperCase();
 
   return (
-    <div className="landing-layout">
-      
-      {/* Toast Notification */}
-      {toast.show && (
-        <div className={`toast ${toast.type}`}>
-          {toast.type === 'success' ? '✓' : '⚠️'}
-          <span>{toast.message}</span>
+    <div className="landing-page">
+      <header className="top-bar landing-header">
+        <div className="landing-brand">
+          <Sparkles size={18} aria-hidden="true" />
+          <span>Study<span>Sync</span></span>
         </div>
-      )}
+      </header>
 
-      {/* HEADER */}
-      <div className="landing-header">
-        <div className="logo-container">
-          <Sparkles className="logo-icon" size={40} />
-          <h1>Study Sync</h1>
-        </div>
-        <p className="tagline">Connect, collaborate, and study together in real-time</p>
-      </div>
-
-      <div className="landing-content">
-        
-        {/* LEFT: VIDEO PREVIEW */}
-        <div className="preview-section">
-          <div className={`video-container ${isSpeaking ? 'speaking' : ''}`}>
-            {isLoading && (
-              <div className="loading-overlay">
-                <Loader2 className="spinner" size={48} />
-                <p>Loading camera...</p>
-              </div>
-            )}
-            <video 
-              ref={videoRef} 
-              autoPlay 
-              muted 
-              playsInline 
-              className={isCamOn ? '' : 'hidden'} 
-            />
-            {!isCamOn && !isLoading && (
-              <div className="camera-off-placeholder">
-                <VideoOff size={48} />
-                <p>Camera is off</p>
-              </div>
-            )}
-            
-            {/* Video overlay info */}
-            {!isLoading && (
-              <div className="video-overlay">
-                <div className="preview-badge"></div>
-                {isSpeaking && <div className="speaking-indicator">Speaking...</div>}
-              </div>
-            )}
-
-            {/* Media Controls - Inside video container */}
-            <div className="media-controls">
-              <button 
-                onClick={toggleMic} 
-                className={`media-btn ${!isMicOn ? 'off' : ''}`}
-                disabled={isLoading}
-              >
-                {isMicOn ? <Mic size={20} /> : <MicOff size={20} />}
-              </button>
-              <button 
-                onClick={toggleCam} 
-                className={`media-btn ${!isCamOn ? 'off' : ''}`}
-                disabled={isLoading}
-              >
-                {isCamOn ? <Video size={20} /> : <VideoOff size={20} />}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* RIGHT: JOIN/CREATE CARD */}
-        <div className="auth-card">
-          <h2>Welcome Back! 👋</h2>
-          <p>Enter your name and create a new study room or join an existing one.</p>
-
-          <div className="action-group">
-            {/* NAME INPUT */}
-            <div className="input-wrapper">
-              <label htmlFor="username" className="input-label">
-                Your Name
-              </label>
-              <input 
-                id="username"
-                type="text" 
-                placeholder="Enter your name (optional)" 
-                value={userName}
-                onChange={(e) => setUserName(e.target.value)}
-                maxLength={20}
-                className="name-input"
+      <main className="landing-main">
+        <div className="landing-layout">
+          <section className="landing-preview" aria-label="Camera preview">
+            <div className={`vg-tile landing-tile ${mic && isSpeaking ? 'is-speaking' : ''}`}>
+              <video
+                ref={videoRef}
+                className={`vg-video vg-video--mirror ${camera ? '' : 'vg-video--hidden'}`}
+                autoPlay
+                muted
+                playsInline
+                aria-hidden="true"
               />
-              {userName.length > 0 && (
-                <span className="char-counter">{userName.length}/20</span>
+              {!camera && (
+                <div className="vg-placeholder landing-placeholder">
+                  <div className="vg-avatar landing-avatar" aria-hidden="true">{initials}</div>
+                  <span>Camera is off</span>
+                </div>
               )}
-            </div>
-
-            <button 
-              onClick={handleCreate} 
-              disabled={isCreating || isLoading}
-              className="create-btn"
-            >
-              {isCreating ? (
-                <>
-                  <Loader2 className="btn-spinner" size={20} />
-                  <span>Creating Room...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles size={20} />
-                  <span>Create New Room</span>
-                  <ArrowRight size={20} />
-                </>
-              )}
-            </button>
-
-            <div className="divider">
-              <span>or join existing room</span>
-            </div>
-
-            <div className="input-wrapper">
-              <label htmlFor="roomid" className="input-label">
-                Room ID
-              </label>
-              <div className="join-group">
-                <input 
-                  id="roomid"
-                  type="text" 
-                  placeholder="Enter Room ID" 
-                  value={joinId}
-                  onChange={(e) => setJoinId(e.target.value)}
-                  onKeyPress={handleKeyPress}
-                  className="join-input"
-                />
-                <button 
-                  onClick={handleJoin} 
-                  className="join-btn"
-                  disabled={!joinId.trim() || isLoading}
+              <div className="vg-nametag vg-nametag--you">
+                <span className="vg-you-badge" aria-hidden="true">YOU</span>
+                <span>{previewName}</span>
+              </div>
+              <div className="controls-bar landing-preview-controls">
+                <button
+                  type="button"
+                  className={`control-btn ${mic ? '' : 'off'}`}
+                  aria-label="Microphone"
+                  aria-pressed={Boolean(mic)}
+                  title={mic ? 'Mute microphone' : 'Turn on microphone'}
+                  disabled={pendingDevice !== null}
+                  onClick={() => toggleDevice('audio')}
                 >
-                  <span>Join</span>
-                  <ArrowRight size={18} />
+                  {mic ? <Mic /> : <MicOff />}
+                </button>
+                <button
+                  type="button"
+                  className={`control-btn ${camera ? '' : 'off'}`}
+                  aria-label="Camera"
+                  aria-pressed={Boolean(camera)}
+                  title={camera ? 'Turn off camera' : 'Turn on camera'}
+                  disabled={pendingDevice !== null}
+                  onClick={() => toggleDevice('video')}
+                >
+                  {camera ? <Video /> : <VideoOff />}
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+            {pendingDevice && <p className="landing-device-message" role="status">Waiting for device permission…</p>}
+            {mediaError && <p className="landing-device-message" role="alert">{mediaError}</p>}
+          </section>
 
-      </div>
+          <section className="landing-entry" aria-labelledby="entry-title">
+            <h1 id="entry-title">Study room</h1>
+
+            <div className="landing-field">
+              <label htmlFor="username">Display name <span>Optional</span></label>
+              <input
+                id="username"
+                autoComplete="nickname"
+                placeholder="Enter your name"
+                value={userName}
+                onChange={(event) => setUserName(event.target.value)}
+                maxLength={20}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCreate}
+              disabled={isCreating}
+              className="landing-action landing-action-primary"
+            >
+              {isCreating ? <Loader2 className="landing-spinner" size={17} /> : <Plus size={17} />}
+              {isCreating ? 'Creating room…' : 'Create new room'}
+            </button>
+            <form className="landing-join landing-field" onSubmit={handleJoin}>
+              <label htmlFor="roomid">Room code</label>
+              <div className="landing-join-row">
+                <input
+                  id="roomid"
+                  placeholder="Enter room code"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  value={joinId}
+                  onChange={(event) => {
+                    setJoinId(event.target.value);
+                    setRoomError('');
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="landing-action"
+                  disabled={!joinId.trim() || isCreating}
+                >
+                  Join <ArrowRight size={15} />
+                </button>
+              </div>
+            </form>
+            {roomError && <p className="landing-room-error" role="alert">{roomError}</p>}
+          </section>
+        </div>
+      </main>
     </div>
   );
 };

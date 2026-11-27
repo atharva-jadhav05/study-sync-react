@@ -7,7 +7,7 @@ body {
   height: 100%;
   width: 100%;
   box-sizing: border-box;
-  background: #222;
+  background: #08090b;
   color: white;
   font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
 }
@@ -20,7 +20,7 @@ body {
 .app-container {
   width: 100%;
   height: 100%;
-  background-color: #202124;
+  background-color: #08090b;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -30,15 +30,18 @@ body {
 .top-bar {
   position: relative;
   width: 100%;
-  height: 70px;
+  height: 56px;
   z-index: 2000;
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 0 20px;
   box-sizing: border-box;
-  background-color: #202124;
-  border-bottom: 1px solid #3c4043;
+  background: rgba(10, 11, 13, 0.72);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
   flex-shrink: 0;
 }
 
@@ -62,12 +65,40 @@ body {
   justify-content: center;
   align-items: center;
   overflow: hidden;
-  background-color: #202124;
+  background-color: #08090b;
 }
 
 /* Hide scrollbar for Chrome, Safari and Opera */
 .main-content::-webkit-scrollbar {
   display: none;
+}
+
+.room-notice {
+  position: absolute;
+  z-index: 10;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 56px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid #ffffff26;
+  border-radius: 8px;
+  background: #16171b;
+  font-size: 13px;
+}
+
+.room-notice button {
+  color: #bfdbfe;
+  padding: 4px 8px;
+}
+
+.room-call-notice {
+  top: auto;
+  bottom: 12px;
 }
 
 /* Container for VideoChat */
@@ -78,19 +109,34 @@ body {
   justify-content: center;
 }
 
-/* --- BOTTOM BAR (POSITIONING ONLY) --- */
+/* --- BOTTOM BAR (POSITIONING ONLY) ---
+   All direct children share one shell system:
+     - 46px control height (buttons, pills, chat toggle)
+     - #16171b resting / #22232a hover surface color
+     - #3b82f6 shared accent (active states, chat, pin, etc.)
+   Side groups (left toggles, chat) are anchored with
+   top:50%/translateY(-50%) instead of a fixed bottom offset,
+   so they land on the exact same vertical center as the
+   flex-centered ControlBar + PaginationControl group in the
+   middle — this is what was causing the misaligned "weird" look.
+------------------------------------------------------------- */
 .bottom-bar {
   position: relative;
   width: 100%;
-  height: 80px;
+  height: 58px;
   z-index: 2000;
   display: flex;
   justify-content: center;
   /* Center the control bar */
   align-items: center;
+  gap: 14px;
   padding: 0 20px;
   box-sizing: border-box;
-  background-color: #202124;
+  background: rgba(10, 11, 13, 0.72);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.3);
   flex-shrink: 0;
 }
 
@@ -103,52 +149,74 @@ body {
 .bottom-left-buttons {
   position: absolute;
   left: 20px;
-  bottom: 25px;
-  /* Similar height to chat toggle */
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   gap: 12px;
   z-index: 2005;
 }
 
 .icon-btn {
-  width: 60px;
-  /* Wider for rectangle */
-  height: 44px;
-  border-radius: 12px;
-  /* Rounded rectangle */
-  border: none;
-  background: #3c4043;
-  color: white;
-  font-size: 22px;
+  width: 36px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #aaa;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.2s ease;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  box-sizing: border-box;
+  transition: all 0.15s ease;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.05);
+}
+
+.icon-btn svg {
+  width: 15px !important;
+  height: 15px !important;
+  min-width: 15px;
+  min-height: 15px;
+  stroke: currentColor !important;
+  fill: none !important;
+  flex-shrink: 0;
 }
 
 .icon-btn:hover {
-  background: #5f6368;
-  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: white;
 }
 
 .icon-btn.active {
-  background: #8ab4f8;
-  color: #202124;
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: white;
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.4);
 }
+.icon-btn.active:hover { background: #2f6fe0; }
 
-/* Chat box - positioned on the right */
-.bottom-bar>.chat-widget {
+/* Right-side group — Pagination sits right next to the chat toggle,
+   both vertically centered to match ControlBar's center line regardless
+   of either element's own height. Same grouping pattern as .bottom-left-buttons. */
+.bottom-right-group {
   position: absolute;
   right: 20px;
-  bottom: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 2005;
 }
 
 /* --- YOUTUBE POPUP CONTAINER --- */
 .youtube-popup-container {
   position: fixed;
-  bottom: 90px;
+  /* 58px bottom-bar height + 10px breathing gap. Update this if the
+     bottom bar's height in .bottom-bar ever changes again — this isn't
+     computed from it automatically. */
+  bottom: 68px;
   left: 20px;
   /* width/height auto to fit content */
   z-index: 10000;
@@ -172,8 +240,8 @@ body {
 .youtube-popup-container .youtube-box {
   pointer-events: auto;
   box-shadow: 0 5px 20px rgba(0, 0, 0, 0.5);
-  background: #202124;
-  border: 1px solid #333;
+  background: #0a0b0d;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
 }
 
@@ -200,9 +268,9 @@ body {
 }
 
 .whiteboard-toggle-btn {
-  background: #444;
+  background: #16171b;
   color: white;
-  border: 1px solid #666;
+  border: 1px solid rgba(255, 255, 255, 0.1);
   padding: 8px 15px;
   border-radius: 6px;
   cursor: pointer;
@@ -210,5 +278,5 @@ body {
 }
 
 .whiteboard-toggle-btn:hover {
-  background: #555;
+  background: #22232a;
 }

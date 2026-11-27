@@ -1,0 +1,86 @@
+/* ========================================= */
+/* PAGINATION CONTROL — inline navbar variant */
+/* Compact, sits beside the chat toggle.      */
+/* Same shell colors as ControlBar/icon-btn:  */
+/* #16171b surface, #22232a hover.            */
+/* ========================================= */
+
+.pg-inline {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 34px;
+    box-sizing: border-box;
+    padding: 0 5px;
+    background: #16171b;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 17px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.pg-inline-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: #d1d5db;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.pg-inline-btn:hover:not(:disabled) {
+    background: #22232a;
+    color: #fff;
+}
+
+.pg-inline-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
+.pg-inline-label {
+    color: #9aa0a6;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    min-width: 24px;
+    text-align: center;
+    user-select: none;
+}
+
+/* RESPONSIVE - MOBILE */
+@media (max-width: 768px) {
+    .pg-inline {
+        height: 30px;
+        padding: 0 4px;
+    }
+    .pg-inline-btn {
+        width: 22px;
+        height: 22px;
+    }
+    .pg-inline-label {
+        font-size: 10px;
+    }
+}
+
+/* RESPONSIVE - SMALL MOBILE */
+@media (max-width: 480px) {
+    .pg-inline {
+        height: 28px;
+        padding: 0 3px;
+    }
+    .pg-inline-btn {
+        width: 20px;
+        height: 20px;
+    }
+    .pg-inline-label {
+        font-size: 9.5px;
+        min-width: 20px;
+    }
+}

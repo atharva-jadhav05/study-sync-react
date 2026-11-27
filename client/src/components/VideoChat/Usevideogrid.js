@@ -76,7 +76,7 @@ export function computeTileSize(containerW, containerH, rowDef) {
 export function useGridLayout(totalTiles) {
   const containerRef = useRef(null);
   const [containerSize, setContainerSize] = useState({ w: 800, h: 600 });
-  const [page, setPage] = useState(0);
+  const [requestedPage, setPage] = useState(0);
   const [pinnedId, setPinnedId] = useState(null);
 
   // ── ResizeObserver ─────────────────────────────────────
@@ -99,10 +99,8 @@ export function useGridLayout(totalTiles) {
   // ── Pagination ─────────────────────────────────────────
   const totalPages = Math.max(1, Math.ceil(totalTiles / TILES_PER_PAGE));
 
-  // Clamp page if participants leave
-  useEffect(() => {
-    setPage(p => Math.min(p, Math.max(0, totalPages - 1)));
-  }, [totalPages]);
+  const page = Math.min(requestedPage, totalPages - 1);
+  if (page !== requestedPage) setPage(page);
 
   const canGoPrev = page > 0;
   const canGoNext = page < totalPages - 1;

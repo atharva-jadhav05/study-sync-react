@@ -32,18 +32,26 @@
  * IMPORTANT: setLocalVideoRef must have a STABLE identity (empty useCallback
  * deps). If it changes on every render, React treats it as unmount+remount
  * and the element flickers. Empty deps guarantees identity stability.
+ *
+ * ─── PAGINATION (grid → navbar) ─────────────────────────────
+ *
+ * VideoGrid manages its own page state internally but no longer renders
+ * the pagination control itself — it reports page state upward via
+ * onPaginationChange. VideoChat has no opinion about pagination; it just
+ * forwards that callback straight through from its own parent (StudyRoom),
+ * which renders the actual control next to ChatBox in the bottom navbar.
  */
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Room, RoomEvent, ParticipantEvent, Track } from 'livekit-client';
+import { ConnectionState, Room, RoomEvent, ParticipantEvent, Track } from 'livekit-client';
 import VideoGrid from './VideoGrid';
 
-const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange }) => {
+const VideoChat = ({ roomId, socket, onControlsReady, onStatesChange, onPaginationChange }) => {
   const location = useLocation();
   const {
-    initialMic = true,
-    initialCam = true,
+    initialMic = false,
+    initialCam = false,
     userName = 'Guest',
   } = location.state || {};
 
@@ -55,6 +63,8 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
   const [isHandRaised,    setIsHandRaised]    = useState(false);
   const [isSpeaking,      setIsSpeaking]      = useState(false);
   const [remoteHands,     setRemoteHands]     = useState({});
+  const [localParticipant, setLocalParticipant] = useState(null);
+  const [callError, setCallError] = useState('');
 
   /* ── Stable refs ───────────────────────────────────────── */
   const roomRef          = useRef(null); // current Room instance
@@ -70,6 +80,9 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
    * Must have empty deps so React never recreates this function (stable identity).
    */
   const setLocalVideoRef = useCallback((videoEl) => {
+    if (localVideoElRef.current && localVideoElRef.current !== videoEl) {
+      localCamTrackRef.current?.detach(localVideoElRef.current);
+    }
     localVideoElRef.current = videoEl;
 
     // New <video> mounted — reattach the live camera track right now
@@ -78,16 +91,18 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
     }
   }, []); // ← intentionally empty — do NOT add deps here
 
+  const requestToken = useCallback(() => {
+    if (socket.connected && !roomRef.current) {
+      socket.emit('get-livekit-token', { roomId, userName });
+    }
+  }, [socket, roomId, userName]);
+
   /* ── Connect to LiveKit ─────────────────────────────────── */
   useEffect(() => {
-    if (!socket || !roomId) return;
+    let disposed = false;
 
-    socket.emit('get-livekit-token', { roomId, userName });
-
-    const handleToken = async (payload) => {
-      const token = typeof payload === 'object' && payload.token
-        ? payload.token
-        : payload;
+    const handleToken = async ({ token, url }) => {
+      if (disposed || roomRef.current) return;
 
       const room = new Room({
         adaptiveStream: true,
@@ -113,24 +128,13 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
       });
 
       roomRef.current = room;
+      setCallError('');
 
       try {
-        await room.connect('ws://localhost:7880', token);
+        await room.connect(url, token);
+        if (disposed) return;
+        setLocalParticipant(room.localParticipant);
 
-        /* Enable camera */
-        if (initialCam) {
-          const { track } = await room.localParticipant.setCameraEnabled(true);
-          if (track) {
-            localCamTrackRef.current = track;
-            // If the <video> element is already in the DOM, attach now
-            if (localVideoElRef.current) track.attach(localVideoElRef.current);
-          }
-        }
-
-        /* Enable mic */
-        await room.localParticipant.setMicrophoneEnabled(initialMic);
-
-        /* Speaking detection */
         room.localParticipant.on(ParticipantEvent.IsSpeakingChanged, setIsSpeaking);
 
         /* Screen share started */
@@ -179,52 +183,97 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
         });
         room.on(RoomEvent.TrackSubscribed,   sync);
         room.on(RoomEvent.TrackUnsubscribed, sync);
+        room.on(RoomEvent.Disconnected, () => {
+          if (disposed || roomRef.current !== room) return;
+          roomRef.current = null;
+          localCamTrackRef.current = null;
+          setLocalParticipant(null);
+          setParticipants([]);
+          setRemoteHands({});
+          setIsSpeaking(false);
+          setIsScreenSharing(false);
+          setIsHandRaised(false);
+          setCallError('Video call disconnected.');
+        });
+
+        const [camera, microphone] = await Promise.allSettled([
+          initialCam ? room.localParticipant.setCameraEnabled(true) : undefined,
+          initialMic ? room.localParticipant.setMicrophoneEnabled(true) : undefined,
+        ]);
+        if (disposed || roomRef.current !== room) return;
+        const track = camera.status === 'fulfilled' ? camera.value?.track : null;
+        if (track) {
+          localCamTrackRef.current = track;
+          if (localVideoElRef.current) track.attach(localVideoElRef.current);
+        }
+        setIsCameraOn(Boolean(track));
+        setIsMicOn(initialMic && microphone.status === 'fulfilled' && Boolean(microphone.value));
+        if (camera.status === 'rejected' || microphone.status === 'rejected') {
+          setCallError('A camera or microphone could not be started.');
+        }
 
       } catch (err) {
         console.error('LiveKit connect failed:', err);
+        if (roomRef.current === room) roomRef.current = null;
+        await room.disconnect();
+        if (!disposed) setCallError('Couldn’t connect to the video call.');
       }
     };
 
     socket.on('livekit-token', handleToken);
+    socket.on('room-joined', requestToken);
 
     return () => {
+      disposed = true;
       socket.off('livekit-token', handleToken);
-      roomRef.current?.disconnect();
+      socket.off('room-joined', requestToken);
+      const room = roomRef.current;
+      roomRef.current = null;
+      void room?.disconnect();
     };
-  }, [roomId, socket, initialMic, initialCam, userName]);
+  }, [socket, initialMic, initialCam, requestToken]);
 
   /* ── Media controls ─────────────────────────────────────── */
 
   const toggleMic = useCallback(async () => {
     const room = roomRef.current;
-    if (!room) return;
+    if (room?.state !== ConnectionState.Connected) return;
     const next = !isMicOn;
-    await room.localParticipant.setMicrophoneEnabled(next);
-    setIsMicOn(next);
+    try {
+      await room.localParticipant.setMicrophoneEnabled(next);
+      setIsMicOn(next);
+      setCallError('');
+    } catch {
+      setCallError('Couldn’t change the microphone setting.');
+    }
   }, [isMicOn]);
 
   const toggleCamera = useCallback(async () => {
     const room = roomRef.current;
-    if (!room) return;
+    if (room?.state !== ConnectionState.Connected) return;
     const next = !isCameraOn;
 
-    if (next) {
-      const { track } = await room.localParticipant.setCameraEnabled(true);
-      if (track) {
+    try {
+      if (next) {
+        const publication = await room.localParticipant.setCameraEnabled(true);
+        const track = publication?.track;
+        if (!track) return;
         localCamTrackRef.current = track;
         if (localVideoElRef.current) track.attach(localVideoElRef.current);
+      } else {
+        await room.localParticipant.setCameraEnabled(false);
+        localCamTrackRef.current = null;
       }
-    } else {
-      await room.localParticipant.setCameraEnabled(false);
-      localCamTrackRef.current = null;
+      setIsCameraOn(next);
+      setCallError('');
+    } catch {
+      setCallError('Couldn’t change the camera setting.');
     }
-
-    setIsCameraOn(next);
   }, [isCameraOn]);
 
   const toggleScreenShare = useCallback(async () => {
     const room = roomRef.current;
-    if (!room) return;
+    if (room?.state !== ConnectionState.Connected) return;
     try {
       await room.localParticipant.setScreenShareEnabled(!isScreenSharing);
     } catch (err) {
@@ -235,13 +284,14 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
 
   const toggleHandRaise = useCallback(async () => {
     const room = roomRef.current;
-    if (!room) return;
+    if (room?.state !== ConnectionState.Connected) return;
     const next = !isHandRaised;
-    setIsHandRaised(next);
-    await room.localParticipant.publishData(
-      enc({ type: 'hand-raise', value: next }),
-      { reliable: true }
-    );
+    try {
+      await room.localParticipant.publishData(enc({ type: 'hand-raise', value: next }), { reliable: true });
+      setIsHandRaised(next);
+    } catch {
+      setCallError('Couldn’t update your hand raise.');
+    }
   }, [isHandRaised]);
 
   /* ── Expose to parent ───────────────────────────────────── */
@@ -255,9 +305,17 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
 
   /* ── Render ─────────────────────────────────────────────── */
   return (
-    <VideoGrid
+    <>
+      {callError && (
+        <div className="room-notice room-call-notice" role="status">
+          {callError}
+          {!localParticipant && <button type="button" onClick={requestToken}>Retry call</button>}
+          <button type="button" onClick={() => setCallError('')}>Dismiss</button>
+        </div>
+      )}
+      <VideoGrid
       localVideoRef={setLocalVideoRef}                  /* callback ref — fixes black video */
-      localParticipant={roomRef.current?.localParticipant}
+      localParticipant={localParticipant}
       participants={participants}
       isMicOn={isMicOn}
       isCameraOn={isCameraOn}
@@ -266,7 +324,9 @@ const VideoChat = ({ roomId, socket, onLeave, onControlsReady, onStatesChange })
       isSpeaking={isSpeaking}
       remoteHands={remoteHands}
       onStopSharing={toggleScreenShare}
-    />
+      onPaginationChange={onPaginationChange}            /* forwarded straight through to StudyRoom */
+      />
+    </>
   );
 };
 

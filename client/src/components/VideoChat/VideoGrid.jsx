@@ -22,7 +22,7 @@ import React, {
   useEffect, useRef, useState, useCallback, useMemo, memo,
 } from 'react';
 import { Track, ParticipantEvent } from 'livekit-client';
-import { VideoOff, MicOff, Pin, PinOff, Monitor } from 'lucide-react';
+import { MicOff, Monitor, Pin, PinOff, Hand } from 'lucide-react';
 import './VideoGrid.css';
 
 /* ─────────────────────────────────────────────
@@ -120,6 +120,68 @@ function buildRows(tiles, rowDef) {
 }
 
 /* ─────────────────────────────────────────────
+   AVATAR HELPERS (visual only — no layout impact)
+
+   Camera-off tiles show a colored initials avatar instead of a
+   generic "video off" icon, matching the target design. Color is
+   deterministic per participant id so the same person always gets
+   the same color across renders/reconnects.
+───────────────────────────────────────────── */
+
+function hashString(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = (hash << 5) - hash + str.charCodeAt(i);
+    hash |= 0;
+  }
+  return Math.abs(hash);
+}
+
+/**
+ * getAvatarColors — continuous HSL generation instead of a small fixed
+ * palette. Multiplying by the golden angle (137.508°) spreads hues evenly
+ * even for very similar input strings (e.g. "Guest_651" vs "Guest_586"),
+ * so colors read as genuinely varied instead of repeating every few tiles.
+ */
+function getAvatarColors(id) {
+  const hash = hashString(id || '?');
+  const hue = Math.round((hash * 137.508) % 360);
+  return {
+    bg: `hsl(${hue} 58% 40%)`,              // solid avatar circle
+    text: `hsl(${hue} 65% 90%)`,            // initials — light, readable
+    tint: `hsla(${hue}, 70%, 45%, 0.24)`,   // tile background glow
+  };
+}
+
+function getInitials(name) {
+  if (!name) return '?';
+  const parts = name.replace(/[_-]+/g, ' ').trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
+/**
+ * TileAvatar — replaces the old VideoOff-icon placeholder.
+ * size="sm" is used in thumbnail strips, default size in grid/pinned-main.
+ */
+const TileAvatar = memo(function TileAvatar({ id, name, size }) {
+  const { bg, text, tint } = getAvatarColors(id);
+  return (
+    <div
+      className="vg-placeholder"
+      style={{ background: `radial-gradient(circle at 50% 42%, ${tint} 0%, transparent 70%)` }}
+    >
+      <div
+        className={`vg-avatar${size === 'sm' ? ' vg-avatar--sm' : ''}`}
+        style={{ background: bg, color: text }}
+      >
+        {getInitials(name)}
+      </div>
+    </div>
+  );
+});
+
+/* ─────────────────────────────────────────────
    TILE COMPONENTS
 ───────────────────────────────────────────── */
 
@@ -158,15 +220,16 @@ const LocalTile = memo(function LocalTile({
       />
 
       {!isCameraOn && (
-        <div className="vg-placeholder">
-          <VideoOff size={isThumb ? 20 : 32} />
-          <span>You</span>
-        </div>
+        <TileAvatar id="local-you" name="You" size={isThumb ? 'sm' : undefined} />
       )}
 
-      <span className="vg-nametag">You{isHandRaised ? ' ✋' : ''}</span>
+      <span className="vg-nametag vg-nametag--you">
+        <span className="vg-you-badge">YOU</span>
+        You
+        {isHandRaised && <Hand size={12} strokeWidth={2.4} className="vg-hand-inline" />}
+      </span>
       {!isMicOn && <span className="vg-micbadge"><MicOff size={13} /></span>}
-      {isHandRaised && !isThumb && <span className="vg-handbadge">✋</span>}
+      {isHandRaised && !isThumb && <span className="vg-handbadge"><Hand size={14} strokeWidth={2.4} /></span>}
       <PinBtn isPinned={isPinned} onClick={onTogglePin} />
     </div>
   );
@@ -240,18 +303,19 @@ const RemoteTile = memo(function RemoteTile({
         autoPlay playsInline
       />
       {!camOn && (
-        <div className="vg-placeholder">
-          <VideoOff size={isThumb ? 20 : 32} />
-          <span>{isThumb ? cut(participant.identity, 14) : 'Camera off'}</span>
-        </div>
+        <TileAvatar
+          id={participant.identity}
+          name={participant.name || participant.identity}
+          size={isThumb ? 'sm' : undefined}
+        />
       )}
       <audio ref={audioRef} autoPlay />
 
       <span className="vg-nametag">
-        {cut(participant.identity, 22)}{speaking ? ' 🔊' : ''}
+        {cut(participant.name || participant.identity, 22)}{speaking ? ' 🔊' : ''}
       </span>
       {!micOn && <span className="vg-micbadge"><MicOff size={13} /></span>}
-      {isHandRaised && !isThumb && <span className="vg-handbadge">✋</span>}
+      {isHandRaised && !isThumb && <span className="vg-handbadge"><Hand size={14} strokeWidth={2.4} /></span>}
       <PinBtn isPinned={isPinned} onClick={() => onTogglePin(participant.identity)} />
     </div>
   );
@@ -308,14 +372,18 @@ const ScreenShareTile = memo(function ScreenShareTile({
       )}
 
       <span className="vg-nametag">
-        {isLocal ? 'Your Screen' : `${cut(participant.identity, 16)}'s Screen`}
+        {isLocal ? 'Your Screen' : `${cut(participant.name || participant.identity, 16)}'s Screen`}
       </span>
       <PinBtn isPinned={isPinned} onClick={() => onTogglePin(shareId)} />
     </div>
   );
 });
 
-/** Pin / unpin toggle button */
+/**
+ * PinBtn — uses lucide-react's Pin / PinOff (already a working dependency
+ * in this file via MicOff/Monitor). A slightly heavier strokeWidth keeps
+ * them legible at the button's small size.
+ */
 const PinBtn = memo(function PinBtn({ isPinned, onClick }) {
   return (
     <button
@@ -323,7 +391,7 @@ const PinBtn = memo(function PinBtn({ isPinned, onClick }) {
       onClick={onClick}
       title={isPinned ? 'Unpin' : 'Pin'}
     >
-      {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
+      {isPinned ? <PinOff size={15} strokeWidth={2.4} /> : <Pin size={15} strokeWidth={2.4} />}
     </button>
   );
 });
@@ -348,6 +416,7 @@ function VideoGrid({
   isSpeaking,
   remoteHands = {},
   onStopSharing,
+  onPaginationChange,
 }) {
   const containerRef = useRef(null);
 
@@ -358,29 +427,6 @@ function VideoGrid({
 
   const myId       = localParticipant?.identity ?? null;
   const myScreenId = myId ? `${myId}-screen` : null;
-
-  /* ── ResizeObserver ──────────────────────────────────────────
-     Fires whenever the container is resized (window resize,
-     sidebar toggle, etc.). Updates size → triggers tile recalc.
-  ──────────────────────────────────────────────────────────── */
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-
-    const ro = new ResizeObserver(([entry]) => {
-      const { width: w, height: h } = entry.contentRect;
-      setSize({ w: Math.floor(w), h: Math.floor(h) });
-    });
-
-    ro.observe(el);
-
-    // Sync initial size synchronously to avoid a flash of wrong layout
-    const r = el.getBoundingClientRect();
-    setSize({ w: Math.floor(r.width), h: Math.floor(r.height) });
-
-    return () => ro.disconnect();
-  }, []);
-
   /* ── Build remote tile list ──────────────────────────────────
      Order:
        1. Local screen share (if active) — always shows on page 0
@@ -409,6 +455,84 @@ function VideoGrid({
 
     return tiles;
   }, [participants, isScreenSharing, myScreenId]);
+  /* ── ResizeObserver ──────────────────────────────────────────
+     Fires whenever the container is resized (window resize,
+     sidebar toggle, etc.). Updates size → triggers tile recalc.
+  ──────────────────────────────────────────────────────────── */
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const ro = new ResizeObserver(([entry]) => {
+      const { width: w, height: h } = entry.contentRect;
+      setSize({ w: Math.floor(w), h: Math.floor(h) });
+    });
+
+    ro.observe(el);
+
+    // Sync initial size synchronously to avoid a flash of wrong layout
+    const r = el.getBoundingClientRect();
+    setSize({ w: Math.floor(r.width), h: Math.floor(r.height) });
+
+    return () => ro.disconnect();
+  }, []);
+
+  /* ── Auto-pin screen shares ──────────────────────────────────
+     Rules:
+       • When ANY participant starts screen sharing → auto-pin their screen tile.
+       • When screen sharing stops → unpin (only if THEIR screen was pinned,
+         so a manually pinned camera tile is never accidentally cleared).
+       • Local screen share and remote screen shares are both handled.
+       • If multiple people share simultaneously (rare), the most recent wins.
+
+     Implementation:
+       prevScreenIds ref tracks which screen-share tile IDs existed on the
+       previous render. Diffing against the new set lets us detect additions
+       and removals without re-running on every unrelated state change.
+  ──────────────────────────────────────────────────────────── */
+
+  // Tracks screen-share tile IDs from the previous render
+  const prevScreenIds = useRef(new Set());
+
+  // Auto-pin/unpin when remote screen-share tiles appear or disappear
+  useEffect(() => {
+    // Collect every screen-share tile ID currently in the list
+    const currentIds = new Set(
+      remoteTiles
+        .filter((t) => t.type === 'remote-screen' || t.type === 'local-screen')
+        .map((t) => t.id)
+    );
+
+    // Newly appeared screen shares → pin the first one found
+    for (const id of currentIds) {
+      if (!prevScreenIds.current.has(id)) {
+        setPinnedId(id);
+        break; // pin the first new one; later ones don't override
+      }
+    }
+
+    // Disappeared screen shares → unpin only if that exact share was pinned
+    for (const id of prevScreenIds.current) {
+      if (!currentIds.has(id)) {
+        setPinnedId((prev) => (prev === id ? null : prev));
+      }
+    }
+
+    prevScreenIds.current = currentIds;
+  }, [remoteTiles]);
+
+  // Auto-pin/unpin local screen share specifically
+  useEffect(() => {
+    if (isScreenSharing && myScreenId) {
+      // Local share started → pin it immediately
+      setPinnedId(myScreenId);
+    } else if (!isScreenSharing && myScreenId) {
+      // Local share stopped → unpin only if local screen was the pinned tile
+      setPinnedId((prev) => (prev === myScreenId ? null : prev));
+    }
+  }, [isScreenSharing, myScreenId]);
+
+
 
   /* ── Pagination ──────────────────────────────────────────────
      Each page shows up to REMOTE_PER_PAGE (5) remote tiles.
@@ -427,6 +551,21 @@ function VideoGrid({
   const goPrev    = useCallback(() => setCurrentPage((p) => p - 1), []);
   const goNext    = useCallback(() => setCurrentPage((p) => p + 1), []);
 
+  // Pagination only makes sense in grid mode with >1 page — report that
+  // visibility + the nav state/handlers up so the navbar can render its own
+  // compact control instead of this component floating one over the grid.
+  useEffect(() => {
+    onPaginationChange?.({
+      visible: !pinnedId && totalPages > 1,
+      currentPage,
+      totalPages,
+      canGoPrev,
+      canGoNext,
+      goPrev,
+      goNext,
+    });
+  }, [onPaginationChange, pinnedId, totalPages, currentPage, canGoPrev, canGoNext, goPrev, goNext]);
+
   // Remote tiles visible on the current page (slice of 5 max)
   const pageRemotes = remoteTiles.slice(
     currentPage * REMOTE_PER_PAGE,
@@ -443,9 +582,7 @@ function VideoGrid({
 
   const { tileW, tileH } = useMemo(
     () => computeTileSize(size.w, size.h, rowDef),
-    // pageTileCount determines rowDef — treat it as a stable key
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [size.w, size.h, pageTileCount]
+    [size.w, size.h, rowDef]
   );
 
   // Memoised style objects to avoid per-render allocation churn
@@ -514,7 +651,6 @@ function VideoGrid({
         isThumb={isThumb}
       />
     ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [localVideoRef, isCameraOn, isMicOn, isSpeaking, isHandRaised, pinnedId, myId, togglePin]
   );
 
@@ -626,19 +762,6 @@ function VideoGrid({
               )}
             </div>
           ))}
-        </div>
-      )}
-
-      {/* Pagination — grid mode only, shown when >1 page */}
-      {!isPinnedMode && totalPages > 1 && (
-        <div className="vg-pagination">
-          <button className="vg-pg-btn" onClick={goPrev} disabled={!canGoPrev} aria-label="Prev">
-            ‹
-          </button>
-          <span className="vg-pg-label">{currentPage + 1} / {totalPages}</span>
-          <button className="vg-pg-btn" onClick={goNext} disabled={!canGoNext} aria-label="Next">
-            ›
-          </button>
         </div>
       )}
     </div>
